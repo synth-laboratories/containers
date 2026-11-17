@@ -26,6 +26,8 @@ def plan(tmp_path):
 
 
 def receipt(plan, stage, **changes):
+    if stage == module.Stage.TEST:
+        changes.setdefault("library_tests_passed", module.LIBRARY_TEST_COUNT)
     value = module.Receipt(operation_id=plan.operation_id, stage=stage, state=module.State.PASSED,
         plan_sha256="plan", exit_code=0, cleanup="independently_absent", image_id="sha256:" + "c" * 64,
         **changes)
@@ -173,3 +175,22 @@ def test_outer_timeout_terminates_owned_launcher_before_return(plan, monkeypatch
     with pytest.raises(subprocess.TimeoutExpired):
         module.guarded(plan, ["unused"], plan.root / "guard.log", {}, timeout=1800)
     assert events == [("wait", 1800), ("terminate",), ("wait", 30)]
+
+
+@pytest.mark.parametrize("summary", [
+    "test result: ok. 0 passed; 0 failed; 0 ignored;",
+    "test result: ok. 12 passed; 0 failed; 1 ignored;",
+    "test result: FAILED. 11 passed; 1 failed; 0 ignored;",
+    "",
+])
+def test_missing_partial_or_ignored_library_tests_refuse(tmp_path, summary):
+    log = tmp_path / "stage.log"
+    log.write_text(summary)
+    with pytest.raises(ValueError, match="unignored library"):
+        module.library_test_count(log)
+
+
+def test_exact_library_result_is_retained(tmp_path):
+    log = tmp_path / "stage.log"
+    log.write_text("test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n")
+    assert module.library_test_count(log) == 12

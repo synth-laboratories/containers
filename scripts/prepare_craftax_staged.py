@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import shutil
@@ -33,6 +34,7 @@ STAGE_SECONDS = 1500
 COMMIT_SECONDS = 120
 HOST_FLOOR = 50 * 1024**3
 TARGET_LIMIT = LEGACY["TARGET_LIMIT"]
+LIBRARY_TEST_COUNT = 12
 
 
 class Stage(StrEnum):
@@ -82,6 +84,7 @@ class Receipt(ClosedModel):
     instance_id: Optional[str] = None
     image_id: Optional[str] = None
     target_sha256: Optional[str] = None
+    library_tests_passed: Optional[int] = None
     binary_sha256: Optional[str] = None
     runtime_directory: Optional[str] = None
     error: Optional[str] = None
@@ -172,6 +175,8 @@ def prerequisite(plan: Plan, stage: Stage, plan_hash: str) -> Optional[Receipt]:
     if receipt.image_id is None:
         raise ValueError("qualified seed identity required")
     if stage == Stage.BINARY:
+        if receipt.library_tests_passed != LIBRARY_TEST_COUNT:
+            raise ValueError("complete library test receipt required")
         seed = prerequisite(plan, Stage.TEST, plan_hash)
         assert seed is not None
         if receipt.previous_sha256 != digest(plan.root / "seed/receipt.json") or receipt.image_id != seed.image_id:
@@ -179,6 +184,13 @@ def prerequisite(plan: Plan, stage: Stage, plan_hash: str) -> Optional[Receipt]:
         if receipt.target_sha256 != closed_files(plan.root / "target"):
             raise ValueError("qualified library target changed")
     return receipt
+
+
+def library_test_count(log: Path) -> int:
+    results = re.findall(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;", log.read_text(), flags=re.MULTILINE)
+    if results != [str(LIBRARY_TEST_COUNT)]:
+        raise ValueError("exact unignored library test result required")
+    return LIBRARY_TEST_COUNT
 
 
 def stage_script(stage: Stage) -> str:
@@ -334,7 +346,8 @@ def run_stage(path: Path, stage: Stage) -> Receipt:
                     raise ValueError("tool-seed image platform mismatch")
                 receipt = receipt.model_copy(update={"image_id": seed})
             elif stage == Stage.TEST:
-                receipt = receipt.model_copy(update={"target_sha256": closed_files(plan.root / "target")})
+                receipt = receipt.model_copy(update={"target_sha256": closed_files(plan.root / "target"),
+                    "library_tests_passed": library_test_count(directory / "stage.log")})
             else:
                 receipt = qualify_binary(plan, receipt)
             receipt = receipt.model_copy(update={"state": State.PASSED})
