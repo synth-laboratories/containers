@@ -1,0 +1,133 @@
+{
+  "schema_version": "synth.craftax.toolseed-packages.v1",
+  "platform": "linux/amd64",
+  "base_image": "rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3",
+  "packages": [
+    {
+      "name": "ca-certificates_20250419~deb12u2_all.deb",
+      "package": "ca-certificates",
+      "version": "20250419~deb12u2",
+      "architecture": "all",
+      "sha256": "b9f76b5271a7ac373fd5e7e1b5b826a71ddd702b42a0d104955ecb1acfffc94b"
+    },
+    {
+      "name": "libexpat1_2.5.0-1+deb12u5_amd64.deb",
+      "package": "libexpat1",
+      "version": "2.5.0-1+deb12u5",
+      "architecture": "amd64",
+      "sha256": "cae5ded666d8573dd33060bc66fbac21eea8b101a6b56e2af8bd590fcfa65d79"
+    },
+    {
+      "name": "libncursesw6_6.4-4_amd64.deb",
+      "package": "libncursesw6",
+      "version": "6.4-4",
+      "architecture": "amd64",
+      "sha256": "98fa7a53dc565a38b65fb70422ad08001bf5361d8fbc74255280c329996a6bec"
+    },
+    {
+      "name": "libpkgconf3_1.8.1-1_amd64.deb",
+      "package": "libpkgconf3",
+      "version": "1.8.1-1",
+      "architecture": "amd64",
+      "sha256": "da01fb901123ae498c36387a32240e09e1f2866810146c5a574273f7eaf31093"
+    },
+    {
+      "name": "libpython3-stdlib_3.11.2-1+b1_amd64.deb",
+      "package": "libpython3-stdlib",
+      "version": "3.11.2-1+b1",
+      "architecture": "amd64",
+      "sha256": "4e58891d5c951a1e360ed9eaa814413cb5e84deadce3f08e801ac680434c786e"
+    },
+    {
+      "name": "libpython3.11-minimal_3.11.2-6+deb12u9_amd64.deb",
+      "package": "libpython3.11-minimal",
+      "version": "3.11.2-6+deb12u9",
+      "architecture": "amd64",
+      "sha256": "69f41cfa3f4ba17284e538f843069d7529c53c207d2ae17a5b02785944870e33"
+    },
+    {
+      "name": "libpython3.11-stdlib_3.11.2-6+deb12u9_amd64.deb",
+      "package": "libpython3.11-stdlib",
+      "version": "3.11.2-6+deb12u9",
+      "architecture": "amd64",
+      "sha256": "10f13e000ee757f5f2d2d3569f9e30546214a0c850acd78695feae373bfa3e53"
+    },
+    {
+      "name": "libreadline8_8.2-1.3_amd64.deb",
+      "package": "libreadline8",
+      "version": "8.2-1.3",
+      "architecture": "amd64",
+      "sha256": "e02ebbd3701cf468dbf98d6d917fbe0325e881f07fe8b316150c8d2a64486e66"
+    },
+    {
+      "name": "libsqlite3-0_3.40.1-2+deb12u2_amd64.deb",
+      "package": "libsqlite3-0",
+      "version": "3.40.1-2+deb12u2",
+      "architecture": "amd64",
+      "sha256": "a8d78b40e9b4e422224aeebfe0e4dfc243f6acf3532490b0c05480d4283d41e2"
+    },
+    {
+      "name": "media-types_10.0.0_all.deb",
+      "package": "media-types",
+      "version": "10.0.0",
+      "architecture": "all",
+      "sha256": "aaa46dcb3b39948ae2e0fdb72cfcb2f48c0b59f19785a3da8045c05eb19955dd"
+    },
+    {
+      "name": "pkg-config_1.8.1-1_amd64.deb",
+      "package": "pkg-config",
+      "version": "1.8.1-1",
+      "architecture": "amd64",
+      "sha256": "312b2bdeff4671f8e0d589c124554890e944dd083061e9ad6f129bc76a970765"
+    },
+    {
+      "name": "pkgconf_1.8.1-1_amd64.deb",
+      "package": "pkgconf",
+      "version": "1.8.1-1",
+      "architecture": "amd64",
+      "sha256": "4e3ce982b5fedc6c6119268435504a64f5ffcc6d93aaecaea902d816eba1215f"
+    },
+    {
+      "name": "pkgconf-bin_1.8.1-1_amd64.deb",
+      "package": "pkgconf-bin",
+      "version": "1.8.1-1",
+      "architecture": "amd64",
+      "sha256": "8fb5a8f83e46ad04b4cf02651ceec56c0611a335cf0d30780d859a95d0400174"
+    },
+    {
+      "name": "python3_3.11.2-1+b1_amd64.deb",
+      "package": "python3",
+      "version": "3.11.2-1+b1",
+      "architecture": "amd64",
+      "sha256": "33f6dafbd1a6902d9063172ec7dbd4b2225e12009e0d7ec5c933a72c2f5f3b74"
+    },
+    {
+      "name": "python3-minimal_3.11.2-1+b1_amd64.deb",
+      "package": "python3-minimal",
+      "version": "3.11.2-1+b1",
+      "architecture": "amd64",
+      "sha256": "30f9618670e686d781afbfc713eb0830c29d2819e9cb2a0488800dad6bb99faa"
+    },
+    {
+      "name": "python3.11_3.11.2-6+deb12u9_amd64.deb",
+      "package": "python3.11",
+      "version": "3.11.2-6+deb12u9",
+      "architecture": "amd64",
+      "sha256": "4facf334e0e0830a87013852f8c3a1cfee11ad702f72f240adf9ad5b9a334e7c"
+    },
+    {
+      "name": "python3.11-minimal_3.11.2-6+deb12u9_amd64.deb",
+      "package": "python3.11-minimal",
+      "version": "3.11.2-6+deb12u9",
+      "architecture": "amd64",
+      "sha256": "b5f855ab922dfcd5d1a3223b2118c3dae13ffc7751b0cd5dc24740386323a33a"
+    },
+    {
+      "name": "readline-common_8.2-1.3_all.deb",
+      "package": "readline-common",
+      "version": "8.2-1.3",
+      "architecture": "all",
+      "sha256": "69317523fe56429aa361545416ad339d138c1500e5a604856a80dd9074b4e35c"
+    }
+  ]
+}

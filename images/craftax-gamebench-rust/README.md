@@ -148,3 +148,53 @@ qualified offer; platform selection alone is not hosted execution qualification.
 
 The AMD64 compiler run and Modal CPU execution must be qualified separately.
 These source changes do not supply an AMD64 artifact or imply a completed build.
+
+### Explicit staged preparation
+
+After the two bounded SYN-5642 attempts timed out, an opt-in source path separates
+prerequisite installation from compiler work. `scripts/prepare_craftax_staged.py`
+does not change the original preparer's default behavior. It freezes the exact
+18 cached AMD64 `.deb` packages in `scripts/craftax_toolseed_packages.json`, the
+Rust base image, qualified mbx bytes, clean source inputs and maintained guard
+scripts. Planning performs no Docker/compiler/provider operation.
+
+```sh
+python scripts/prepare_craftax_staged.py plan \
+  --source-root "$CRAFTAX_SOURCE" --output-root "$OWNED_STAGED_OUTPUTS" \
+  --mbx-linux-dir "$QUALIFIED_AMD64_MBX" --deb-root "$RETAINED_AMD64_APT_ARCHIVES" \
+  --launcher "$MAINTAINED_BUILD_LAUNCHER" --storage-guard "$MAINTAINED_TARGET_GUARD" \
+  --operation-id "$NEW_OPERATION_UUID_HEX"
+```
+
+Review the resulting plan and its code/package/source hashes before dispatch.
+Run each stage separately in its owner-approved build window, with no other
+build in this task's lane. Each dispatch rechecks the owner50GiB floor and uses
+maintained admission plus the8GiB target guard.
+
+```sh
+python scripts/prepare_craftax_staged.py run --plan "$PLAN" --stage seed
+python scripts/prepare_craftax_staged.py run --plan "$PLAN" --stage test
+python scripts/prepare_craftax_staged.py run --plan "$PLAN" --stage binary
+```
+
+These are **three stages, not a25-minute aggregate run**. Each container has the
+unchanged1500-second execution bound; each outer guarded call has an1800-second
+queue/start/exit bound. Seed sealing has a separate120-second guarded commit
+bound. Total configured guarded waiting/execution maximum is5520seconds before
+bounded cleanup/readback and local hash/copy work. There is no automatic retry,
+failed-stage overwrite or timeout extension. A stage directory retained after
+interruption requires explicit reconciliation, not another `run` invocation.
+
+The seed installs only frozen packages with network disabled and is committed
+only after a successful stopped-container readback. Test and binary containers
+use its exact image ID, the same owned target path, offline locked mbx and fixed
+CPU/memory limits. A passed, independently-cleaned test receipt seals all target
+bytes; binary preparation refuses changes or a pre-existing `craftax_gold`.
+Only a fresh AMD64 ELF plus independently confirmed cleanup produces the
+runtime context and final compiler-artifact receipt. Failed/unknown cleanup
+never authorizes a later stage. Retain the complete plan/three-receipt chain.
+
+Source tests qualify custody and command generation only. They do not prove the
+seed can install, that compilation fits its bounds, or that a runtime/provider
+works. Those remain the explicit gated qualification; no prepared runtime or
+package may be accepted from this path before it passes.
