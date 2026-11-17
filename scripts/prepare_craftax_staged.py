@@ -88,6 +88,10 @@ class Receipt(ClosedModel):
     cleanup: Optional[str] = None
     instance_id: Optional[str] = None
     image_id: Optional[str] = None
+    input_image_id: Optional[str] = None
+    input_descriptor_digest: Optional[str] = None
+    runtime_descriptor_digest: Optional[str] = None
+    runtime_descriptor_proof: str = "unavailable"
     target_sha256: Optional[str] = None
     library_tests_passed: Optional[int] = None
     binary_sha256: Optional[str] = None
@@ -275,9 +279,9 @@ def guarded(plan: Plan, command: list[str], log: Path, environment: dict[str, st
             raise
 
 
-def image_identity(reference: str, environment: dict[str, str]) -> tuple[str, str]:
-    row = json.loads(subprocess.check_output(["docker", "image", "inspect", reference], env=environment, text=True, timeout=20))[0]
-    return row["Id"], row["Os"] + "/" + row["Architecture"]
+def image_identity(reference: str, environment: dict[str, str]) -> tuple[str, str, Optional[str]]:
+    row = json.loads(subprocess.check_output(["docker", "image", "inspect", "--platform", PLATFORM, reference], env=environment, text=True, timeout=20))[0]
+    return row["Id"], row["Os"] + "/" + row["Architecture"], (row.get("Descriptor") or {}).get("digest")
 
 
 def qualify_binary(plan: Plan, receipt: Receipt) -> Receipt:
@@ -334,18 +338,20 @@ def run_stage(path: Path, stage: Stage) -> Receipt:
         if not endpoint.startswith("unix://"):
             raise ValueError("local Unix Docker endpoint required")
         environment.update(DOCKER_CONFIG=str(config), DOCKER_HOST=endpoint, TMPDIR=str(plan.root / "tmp"))
-        base = plan.base_child if previous is None else previous.image_id
+        base = plan.base_image if previous is None else previous.image_id
         assert base is not None  # Prerequisite validation requires the seed identity.
-        image, observed_platform = image_identity(base, environment)
+        image, observed_platform, descriptor = image_identity(base, environment)
         if observed_platform != PLATFORM:
             raise ValueError("qualified seed platform changed")
+        if stage == Stage.SEED and descriptor != plan.base_child.split("@", 1)[1]:
+            raise ValueError("exact AMD64 child descriptor unavailable or mismatched")
         if stage == Stage.BINARY and (plan.root / "target/release/craftax_gold").exists():
             raise ValueError("stale binary exists before binary stage")
         cidfile = directory / "container-id"
-        receipt = receipt.model_copy(update={"image_id": image})
+        receipt = receipt.model_copy(update={"image_id": image, "input_image_id": image, "input_descriptor_digest": descriptor})
         save(receipt_path, receipt)
         try:
-            result = guarded(plan, container_command(plan, stage, image, cidfile), directory / "stage.log", environment, timeout=1800)
+            result = guarded(plan, container_command(plan, stage, base, cidfile), directory / "stage.log", environment, timeout=1800)
             receipt = receipt.model_copy(update={"exit_code": result.returncode})
             if result.returncode != 0:
                 raise RuntimeError("bounded compiler stage failed")
@@ -356,6 +362,11 @@ def run_stage(path: Path, stage: Stage) -> Receipt:
                 row = json.loads(subprocess.check_output(["docker", "inspect", identifier], env=environment, text=True, timeout=20))[0]
                 if row["State"]["Running"] or row["State"]["ExitCode"] != 0 or row["Image"] != image or row["Config"]["Labels"].get("synth.rhodes.craftax-compiler") != plan.operation_id:
                     raise ValueError("seed container custody mismatch")
+                runtime_descriptor = (row.get("ImageManifestDescriptor") or {}).get("digest")
+                if runtime_descriptor is not None and runtime_descriptor != descriptor:
+                    raise ValueError("seed runtime descriptor mismatch")
+                receipt = receipt.model_copy(update={"runtime_descriptor_digest": runtime_descriptor,
+                    "runtime_descriptor_proof": "matched" if runtime_descriptor is not None else "unavailable"})
                 commit = guarded(plan, ["docker", "commit", "--pause=false", identifier], directory / "commit.log", environment, timeout=COMMIT_SECONDS)
                 if commit.returncode != 0:
                     raise RuntimeError("tool-seed commit failed")
@@ -363,7 +374,7 @@ def run_stage(path: Path, stage: Stage) -> Receipt:
                 identifiers = [line for line in lines if line.startswith("sha256:") and len(line) == 71]
                 if len(identifiers) != 1:
                     raise ValueError("exact tool-seed image receipt missing")
-                seed, platform = image_identity(identifiers[0], environment)
+                seed, platform, _ = image_identity(identifiers[0], environment)
                 if platform != PLATFORM:
                     raise ValueError("tool-seed image platform mismatch")
                 receipt = receipt.model_copy(update={"image_id": seed})

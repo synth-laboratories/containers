@@ -145,7 +145,7 @@ def test_stale_binary_refuses_before_guarded_work(plan, monkeypatch):
         module.save(receipt_path, value.model_copy(update=update))
     monkeypatch.setattr(module, "validate_inputs", lambda value: None)
     monkeypatch.setattr(module.subprocess, "check_output", lambda *args, **kwargs: "unix:///owned-test.sock")
-    monkeypatch.setattr(module, "image_identity", lambda reference, environment: (reference, module.PLATFORM))
+    monkeypatch.setattr(module, "image_identity", lambda reference, environment: (reference, module.PLATFORM, None))
     def forbidden(*args, **kwargs):
         pytest.fail("guarded work must not start for a stale binary")
     monkeypatch.setattr(module, "guarded", forbidden)
@@ -201,7 +201,7 @@ def test_seed_rejects_arm_before_admission(plan, monkeypatch):
     module.save(path, plan)
     monkeypatch.setattr(module, 'validate_inputs', lambda value: None)
     monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **k: 'unix:///owned.sock')
-    monkeypatch.setattr(module, 'image_identity', lambda *a: ('sha256:' + 'd' * 64, 'linux/arm64'))
+    monkeypatch.setattr(module, 'image_identity', lambda *a: ('sha256:' + 'd' * 64, 'linux/arm64', None))
     monkeypatch.setattr(module, 'guarded', lambda *a, **k: pytest.fail('wrong architecture reached admission'))
     monkeypatch.setitem(module.LEGACY, 'cleanup_compiler', lambda *a, **k: {'status': 'independently_absent', 'instance_id': None})
     with pytest.raises(ValueError, match='platform'):
@@ -220,14 +220,61 @@ def test_wrong_child_or_index_refuses(plan, field, value):
         module.validate_base_lineage(plan.model_copy(update={field: value}))
 
 
-def test_seed_inspects_exact_child(plan, monkeypatch):
+def test_seed_inspects_pinned_parent(plan, monkeypatch):
     path = plan.root / 'plan.json'
     module.save(path, plan)
     monkeypatch.setattr(module, 'validate_inputs', lambda value: None)
     monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **k: 'unix:///owned.sock')
     def inspect(reference, environment):
-        assert reference == module.BASE_CHILD
+        assert reference == module.BASE_IMAGE
         raise ValueError('exact child selected')
     monkeypatch.setattr(module, 'image_identity', inspect)
     with pytest.raises(ValueError, match='exact child selected'):
         module.run_stage(path, module.Stage.SEED)
+
+
+@pytest.mark.parametrize('descriptor', [None, 'sha256:' + '0' * 64])
+def test_seed_requires_exact_child_descriptor_before_admission(plan, monkeypatch, descriptor):
+    path = plan.root / 'plan.json'
+    module.save(path, plan)
+    monkeypatch.setattr(module, 'validate_inputs', lambda value: None)
+    monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **k: 'unix:///owned.sock')
+    monkeypatch.setattr(module, 'image_identity', lambda *a: ('sha256:' + 'd' * 64, module.PLATFORM, descriptor))
+    monkeypatch.setattr(module, 'guarded', lambda *a, **k: pytest.fail('unproved child reached admission'))
+    with pytest.raises(ValueError, match='descriptor'):
+        module.run_stage(path, module.Stage.SEED)
+
+
+def test_image_inspection_explicitly_selects_amd64(monkeypatch):
+    def inspect(command, **kwargs):
+        assert command == ['docker', 'image', 'inspect', '--platform', 'linux/amd64', module.BASE_IMAGE]
+        return json.dumps([{'Id': 'exact', 'Os': 'linux', 'Architecture': 'amd64',
+            'Descriptor': {'digest': module.BASE_CHILD.split('@')[1]}}])
+    monkeypatch.setattr(module.subprocess, 'check_output', inspect)
+    assert module.image_identity(module.BASE_IMAGE, {}) == ('exact', 'linux/amd64', module.BASE_CHILD.split('@')[1])
+
+
+def test_seed_runs_parent_reference_and_retains_exact_input(plan, monkeypatch):
+    path = plan.root / 'plan.json'
+    module.save(path, plan)
+    monkeypatch.setattr(module, 'validate_inputs', lambda value: None)
+    monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **k: 'unix:///owned.sock')
+    image = 'sha256:' + 'd' * 64
+    child = module.BASE_CHILD.split('@')[1]
+    monkeypatch.setattr(module, 'image_identity', lambda *a: (image, module.PLATFORM, child))
+    def guard(plan, command, *args, **kwargs):
+        assert module.BASE_IMAGE in command
+        assert module.BASE_CHILD not in command
+        assert command[command.index('--platform') + 1] == module.PLATFORM
+        assert command[command.index('--pull') + 1] == 'never'
+        raise RuntimeError('offline command verified')
+    def cleanup(*args, **kwargs):
+        assert kwargs['image_id'] == image
+        return {'status': 'independently_absent', 'instance_id': None}
+    monkeypatch.setattr(module, 'guarded', guard)
+    monkeypatch.setitem(module.LEGACY, 'cleanup_compiler', cleanup)
+    with pytest.raises(RuntimeError, match='offline command verified'):
+        module.run_stage(path, module.Stage.SEED)
+    retained = module.Receipt.model_validate_json((plan.root / 'seed/receipt.json').read_text())
+    assert retained.input_image_id == image and retained.input_descriptor_digest == child
+    assert retained.runtime_descriptor_proof == 'unavailable'
