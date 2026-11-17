@@ -194,3 +194,40 @@ def test_exact_library_result_is_retained(tmp_path):
     log = tmp_path / "stage.log"
     log.write_text("test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n")
     assert module.library_test_count(log) == 12
+
+
+def test_seed_rejects_arm_before_admission(plan, monkeypatch):
+    path = plan.root / 'plan.json'
+    module.save(path, plan)
+    monkeypatch.setattr(module, 'validate_inputs', lambda value: None)
+    monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **k: 'unix:///owned.sock')
+    monkeypatch.setattr(module, 'image_identity', lambda *a: ('sha256:' + 'd' * 64, 'linux/arm64'))
+    monkeypatch.setattr(module, 'guarded', lambda *a, **k: pytest.fail('wrong architecture reached admission'))
+    monkeypatch.setitem(module.LEGACY, 'cleanup_compiler', lambda *a, **k: {'status': 'independently_absent', 'instance_id': None})
+    with pytest.raises(ValueError, match='platform'):
+        module.run_stage(path, module.Stage.SEED)
+
+
+def test_retained_index_bytes_prove_amd64_child(plan):
+    module.validate_base_lineage(plan)
+    assert 'sha256:' + module.digest(module.BASE_MANIFEST) == module.BASE_IMAGE.split('@')[1]
+
+
+@pytest.mark.parametrize('field,value', [('base_child', 'rust@sha256:' + '0' * 64),
+    ('base_image', 'rust@sha256:' + '0' * 64), ('base_manifest_sha256', '0' * 64)])
+def test_wrong_child_or_index_refuses(plan, field, value):
+    with pytest.raises(ValueError):
+        module.validate_base_lineage(plan.model_copy(update={field: value}))
+
+
+def test_seed_inspects_exact_child(plan, monkeypatch):
+    path = plan.root / 'plan.json'
+    module.save(path, plan)
+    monkeypatch.setattr(module, 'validate_inputs', lambda value: None)
+    monkeypatch.setattr(module.subprocess, 'check_output', lambda *a, **k: 'unix:///owned.sock')
+    def inspect(reference, environment):
+        assert reference == module.BASE_CHILD
+        raise ValueError('exact child selected')
+    monkeypatch.setattr(module, 'image_identity', inspect)
+    with pytest.raises(ValueError, match='exact child selected'):
+        module.run_stage(path, module.Stage.SEED)

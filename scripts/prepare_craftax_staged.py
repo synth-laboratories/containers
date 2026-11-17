@@ -28,6 +28,9 @@ HERE = Path(__file__).resolve().parent
 LEGACY = runpy.run_path(str(HERE / "prepare_craftax_runtime.py"))
 BOUNDARY = LEGACY["BOUNDARY"]
 BASE_IMAGE = LEGACY["RUST_IMAGE"]
+BASE_CHILD = "rust@sha256:39f68a3e8e3ff425f8945ffa91128e60ff930d53e17fbb5214e95824bdd46f1b"
+BASE_MANIFEST = HERE / "craftax_rust_pinned_manifest.json"
+BASE_MANIFEST_SHA256 = "2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3"
 PLATFORM = "linux/amd64"
 PACKAGES = HERE / "craftax_toolseed_packages.json"
 STAGE_SECONDS = 1500
@@ -68,6 +71,8 @@ class Plan(ClosedModel):
     code_inputs: dict[str, str]
     packages: dict[str, str]
     base_image: str = BASE_IMAGE
+    base_child: str = BASE_CHILD
+    base_manifest_sha256: str = BASE_MANIFEST_SHA256
     platform: str = PLATFORM
     stage_seconds: int = STAGE_SECONDS
 
@@ -120,7 +125,23 @@ def closed_files(root: Path) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
+def validate_base_lineage(plan: Plan) -> None:
+    if plan.base_child != BASE_CHILD or plan.base_manifest_sha256 != BASE_MANIFEST_SHA256:
+        raise ValueError("pinned AMD64 child contract changed")
+    if "sha256:" + plan.base_manifest_sha256 != plan.base_image.split("@", 1)[1]:
+        raise ValueError("pinned index digest lineage changed")
+    if digest(BASE_MANIFEST) != plan.base_manifest_sha256:
+        raise ValueError("retained pinned manifest changed")
+    manifest = json.loads(BASE_MANIFEST.read_text())
+    matches = [row for row in manifest["manifests"]
+               if row["digest"] == plan.base_child.split("@", 1)[1]
+               and row.get("platform") == {"architecture": "amd64", "os": "linux"}]
+    if len(matches) != 1:
+        raise ValueError("pinned AMD64 child lineage missing")
+
+
 def validate_inputs(plan: Plan) -> None:
+    validate_base_lineage(plan)
     if plan.schema_version != "synth.craftax.staged-plan.v1" or plan.base_image != BASE_IMAGE:
         raise ValueError("staged compiler contract mismatch")
     if plan.platform != PLATFORM or plan.stage_seconds != STAGE_SECONDS:
@@ -134,7 +155,7 @@ def validate_inputs(plan: Plan) -> None:
     expected = LEGACY["PLATFORMS"][PLATFORM]["mbx_sha256"]
     if plan.compiler_sha256 != expected or digest(plan.compiler / "mbx") != expected:
         raise ValueError("qualified AMD64 mbx required")
-    code = [Path(__file__), HERE / "prepare_craftax_runtime.py", PACKAGES, LEGACY["PLATFORM_POLICY"], plan.launcher, plan.storage_guard, plan.launcher.parent.parent / "host_preflight.py"]
+    code = [Path(__file__), HERE / "prepare_craftax_runtime.py", PACKAGES, BASE_MANIFEST, LEGACY["PLATFORM_POLICY"], plan.launcher, plan.storage_guard, plan.launcher.parent.parent / "host_preflight.py"]
     if set(plan.code_inputs) != {str(path) for path in code}:
         raise ValueError("compiler preparation closure changed")
     package_contract = json.loads(PACKAGES.read_text())
@@ -284,7 +305,8 @@ def assemble_runtime(plan: Plan, receipt: Receipt) -> Receipt:
             shutil.copy2(plan.source / name, target)
     checksum = digest(runtime / "craftax_gold")
     manifest = {"schema_version": "synth.craftax.compiler-artifact.v1", "source_revision": plan.source_revision,
-        "source_input_sha256": plan.source_inputs, "platform": PLATFORM, "rust_image": BASE_IMAGE,
+        "source_input_sha256": plan.source_inputs, "platform": PLATFORM, "rust_image": BASE_IMAGE, "rust_image_child": plan.base_child,
+        "rust_index_manifest_sha256": plan.base_manifest_sha256,
         "mbx_sha256": plan.compiler_sha256, "binary_sha256": checksum,
         "staged_plan_sha256": receipt.plan_sha256, "tool_seed_image_id": receipt.image_id}
     (runtime / "build-inputs.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
@@ -312,10 +334,10 @@ def run_stage(path: Path, stage: Stage) -> Receipt:
         if not endpoint.startswith("unix://"):
             raise ValueError("local Unix Docker endpoint required")
         environment.update(DOCKER_CONFIG=str(config), DOCKER_HOST=endpoint, TMPDIR=str(plan.root / "tmp"))
-        base = BASE_IMAGE if previous is None else previous.image_id
+        base = plan.base_child if previous is None else previous.image_id
         assert base is not None  # Prerequisite validation requires the seed identity.
         image, observed_platform = image_identity(base, environment)
-        if previous is not None and observed_platform != PLATFORM:
+        if observed_platform != PLATFORM:
             raise ValueError("qualified seed platform changed")
         if stage == Stage.BINARY and (plan.root / "target/release/craftax_gold").exists():
             raise ValueError("stale binary exists before binary stage")
@@ -369,7 +391,8 @@ def run_stage(path: Path, stage: Stage) -> Receipt:
                 artifact = {"schema_version": "synth.craftax.compiler-artifact.v1", "status": "qualified",
                     "operation_id": plan.operation_id, "source_revision": plan.source_revision,
                     "source_root": str(plan.source), "source_input_sha256": plan.source_inputs,
-                    "platform": PLATFORM, "rust_image": BASE_IMAGE, "mbx_sha256": plan.compiler_sha256,
+                    "platform": PLATFORM, "rust_image": BASE_IMAGE, "rust_image_child": plan.base_child,
+        "rust_index_manifest_sha256": plan.base_manifest_sha256, "mbx_sha256": plan.compiler_sha256,
                     "compiler_image_id": receipt.image_id, "binary_sha256": receipt.binary_sha256,
                     "runtime_directory": receipt.runtime_directory,
                     "cleanup": {"status": receipt.cleanup, "instance_id": receipt.instance_id},
@@ -399,7 +422,7 @@ def create_plan(args) -> Path:
         (root / directory).mkdir(parents=True)
     for name in packages:
         shutil.copy2(deb_root / name, root / "inputs/debs" / name)
-    code = [Path(__file__), HERE / "prepare_craftax_runtime.py", PACKAGES, LEGACY["PLATFORM_POLICY"], launcher, guard, launcher.parent.parent / "host_preflight.py"]
+    code = [Path(__file__), HERE / "prepare_craftax_runtime.py", PACKAGES, BASE_MANIFEST, LEGACY["PLATFORM_POLICY"], launcher, guard, launcher.parent.parent / "host_preflight.py"]
     plan = Plan(operation_id=args.operation_id, root=root, source=source,
         source_revision=subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip(),
         source_inputs=LEGACY["source_inputs"](source), compiler=compiler, compiler_sha256=digest(compiler / "mbx"),

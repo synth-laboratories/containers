@@ -198,3 +198,12 @@ Source tests qualify custody and command generation only. They do not prove the
 seed can install, that compilation fits its bounds, or that a runtime/provider
 works. Those remain the explicit gated qualification; no prepared runtime or
 package may be accepted from this path before it passes.
+
+The staged seed selects the exact AMD64 child `rust@sha256:39f68a3e8e3ff425f8945ffa91128e60ff930d53e17fbb5214e95824bdd46f1b`.
+The retained index bytes in `scripts/craftax_rust_pinned_manifest.json` hash to the
+legacy index digest and prove this child's `linux/amd64` lineage. Every stage
+checks the observed image platform before admission, including the seed. Final
+manifests retain `rust_image` for existing consumers and add `rust_image_child`
+and `rust_index_manifest_sha256`. The exact child must already be materialized
+locally: `--pull never` remains enforced. Materialization needs its own owner
+lane/window and disk admission; an ARM64 index alias cannot substitute for it.
