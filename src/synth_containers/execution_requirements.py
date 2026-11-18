@@ -20,7 +20,13 @@ from .execution_limits import (
     MAXIMUM_NETWORK_HOSTS,
     MAXIMUM_WALL_SECONDS,
 )
-from .package_models import Digest, ImageArtifactIdentity, PackageModel, content_digest
+from .package_models import (
+    Digest,
+    ImageArtifactIdentity,
+    ImageDigestKind,
+    PackageModel,
+    content_digest,
+)
 
 __all__ = [
     "ArtifactVerification",
@@ -167,6 +173,10 @@ class ScoringOfferCapabilities(PackageModel):
     qualification: OfferQualification
     release_admitted: Annotated[bool, Field(strict=True)]
     platforms: Annotated[tuple[ExecutionPlatform, ...], Field(min_length=1, max_length=2)]
+    # Older offers predate per-adapter restrictions on image identity.
+    image_digest_kinds: (
+        Annotated[tuple[ImageDigestKind, ...], Field(min_length=1, max_length=3)] | None
+    ) = None
     resources: ExecutionResources
     max_wall_seconds: Annotated[int, Field(strict=True, ge=1, le=MAXIMUM_WALL_SECONDS)]
     network_modes: Annotated[tuple[NetworkMode, ...], Field(min_length=1, max_length=2)]
@@ -177,6 +187,9 @@ class ScoringOfferCapabilities(PackageModel):
 
     @model_validator(mode="after")
     def distinct_capabilities(self) -> Self:
+        kinds = self.image_digest_kinds
+        if kinds is not None and len(set(kinds)) != len(kinds):
+            raise ValueError("Duplicate supported image digest kind")
         if len(set(self.platforms)) != len(self.platforms):
             raise ValueError("Duplicate execution platform")
         if len(set(self.network_modes)) != len(self.network_modes):
@@ -257,6 +270,12 @@ def preflight_execution(
     elif offer.provider is ExecutionProvider.MODAL and artifact.identity.digest_kind == "oci_config":
         result, code = PreflightResult.UNSUPPORTED, PreflightCode.ARTIFACT_REFERENCE_UNSUPPORTED
         cause = "Modal requires a registry-pullable image; a local daemon config digest is not one"
+    elif (
+        offer.image_digest_kinds is not None
+        and artifact.identity.digest_kind not in offer.image_digest_kinds
+    ):
+        result, code = PreflightResult.UNSUPPORTED, PreflightCode.ARTIFACT_REFERENCE_UNSUPPORTED
+        cause = f"Adapter {offer.adapter_revision} does not accept {artifact.identity.digest_kind} image references"
     elif not offer.release_admitted:
         result, code = PreflightResult.BLOCKED, PreflightCode.OFFER_NOT_WHITELISTED
         cause = f"Offer {offer.offer_id} is outside the environment release allow-list"

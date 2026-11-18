@@ -10,8 +10,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 
+from .file_limits_generated import NAME_MAX_BYTES, NAME_PATTERN, NAME_SEGMENT_MAX_BYTES
 from .service_contracts import ServiceDeclaration
-from .file_limits_generated import NAME_MAX_BYTES, NAME_SEGMENT_MAX_BYTES, NAME_PATTERN
 
 Digest = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
 Name = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")]
@@ -216,9 +216,12 @@ class PackageBuildPlan(PackageModel):
         }
 
 
+ImageDigestKind = Literal["oci_manifest", "oci_index", "oci_config"]
+
+
 class ImageArtifactIdentity(PackageModel):
     kind: Literal["oci_image"]
-    digest_kind: Literal["oci_manifest", "oci_index", "oci_config"]
+    digest_kind: ImageDigestKind
     reference: str
     digest: Digest
     platform: Platform

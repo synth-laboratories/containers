@@ -104,6 +104,24 @@ def test_digest_matches_existing_sorted_compact_package_contract() -> None:
     assert ExecutionRequirements.model_validate(reordered).digest() == declared.digest()
 
 
+def test_hosted_offer_can_require_a_single_image_manifest() -> None:
+    declared = requirements()
+    image = artifact()
+    index = ExecutionArtifact.model_validate({
+        **image.model_dump(),
+        "identity": {**image.identity.model_dump(), "digest_kind": "oci_index"},
+    })
+    for selected, expected in (
+        (offer(), PreflightCode.SUPPORTED),
+        (offer(image_digest_kinds=["oci_index"]), PreflightCode.SUPPORTED),
+        (offer(image_digest_kinds=["oci_manifest"]), PreflightCode.ARTIFACT_REFERENCE_UNSUPPORTED),
+    ):
+        receipt = preflight_execution(
+            declared, expected_digest=declared.digest(), artifact=index, offer=selected,
+        )
+        assert receipt.code is expected
+
+
 def test_supported_receipt_binds_requirements_catalog_offer_and_adapter() -> None:
     declared, selected = requirements(), offer()
     receipt = preflight_execution(
