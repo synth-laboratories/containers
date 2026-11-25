@@ -1,18 +1,17 @@
 <h1 align="center">synth-containers</h1>
-<p align="center">The task contract for Synth optimizers and evals — wrap any task as a small HTTP service that optimizers can target without touching your code.</p>
+<p align="center">The task contract for Synth Swarms and evaluations — wrap any task as a small HTTP service with a typed rollout boundary.</p>
 <p align="center">
 <a href="https://pypi.org/project/synth-containers/">PyPI</a> ·
-<a href="https://github.com/synth-laboratories/optimizers">Optimizers</a> ·
-<a href="https://github.com/synth-laboratories/synth-cookbooks-public">Cookbooks</a>
+<a href="https://docs.usesynth.ai">Docs</a> ·
+<a href="https://github.com/synth-laboratories/synth-ai">synth-ai</a>
 </p>
 
 A Synth container is a small HTTP service around a task. It owns the dataset, the
 scoring/verifier logic, the mutable prompt or policy fields, and the policy-model
-credential boundary. An optimizer like
-[`synth-optimizers`](https://github.com/synth-laboratories/optimizers) GEPA sees one URL
-and a typed rollout contract — it never imports your task package or reads private
-evaluator state. The same contract works whether the task is a classifier, a coding
-agent, or a live game environment, and in Python, Rust, or TypeScript.
+credential boundary. Callers see one URL and a typed rollout contract — they never
+import your task package or read private evaluator state. The same contract works
+whether the task is a classifier, a coding agent, or a live environment, and in
+Python, Rust, or TypeScript.
 
 ## Install
 
@@ -21,9 +20,6 @@ pip install synth-containers
 # or
 uv add synth-containers
 ```
-
-Tested pair: `synth-optimizers==0.2.22` pins and is tested against
-`synth-containers==0.4.3`; both are published on PyPI.
 
 ## Development
 
@@ -87,14 +83,11 @@ with container.serve() as running:
         print("reward:", result["summary"]["reward"])
 ```
 
-See the
-[cookbooks](https://github.com/synth-laboratories/synth-cookbooks-public/tree/main/cookbooks/optimizers/gepa)
-for complete containers: Banking77, HotpotQA, MiniGrid, TBLite, and Crafter.
-
 ## Links
 
-- [Optimizers](https://github.com/synth-laboratories/optimizers) — GEPA on this contract
-- [Cookbooks](https://github.com/synth-laboratories/synth-cookbooks-public) — runnable containers
+- [Synth Swarms](https://www.usesynth.ai) — homepage
+- [Documentation](https://docs.usesynth.ai) — API and SDK guides
+- [`synth-ai`](https://github.com/synth-laboratories/synth-ai) — Python SDK, CLI and MCP server for Synth Swarms
 - [Agent skill](skills/containers/SKILL.md) — drop into a coding agent to build and debug containers
 - [Contract OpenAPI](openapi/container-contract-v1.yaml)
 - [Immutable live policy revisions](docs/immutable_policy_revisions.md) — install multiple harness variants and pin each rollout explicitly
