@@ -26,15 +26,8 @@ the integrated candidate currently reports 172 diagnostics,
 mostly `invalid-argument-type` and `unresolved-attribute`; annotating that
 surface is separate work. Neither is a licence to add more.
 
-For cookbook-facing releases, also compile the touched cookbook entrypoints.
-Cookbooks live in a separate checkout (for example
-[`synth-cookbooks-public`](https://github.com/synth-laboratories/synth-cookbooks-public));
-from this repository root, point the command at that checkout:
-
-```bash
-COOKBOOKS_DIR=../synth-cookbooks-public
-uv run python -m py_compile $(rg --files "$COOKBOOKS_DIR" -g '*.py')
-```
+For downstream integration releases, compile any touched task-container
+entrypoints from their own checkout before publishing.
 
 Internal developer-machine registration of a local build is optional and not
 part of the release flow; see `docs/internal/local-dev-build.md`.
