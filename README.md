@@ -38,7 +38,7 @@ uv run --group dev pytest tests
 | `/program` | GET | mutable prompt fields + seed candidate |
 | `/dataset` | GET | split names + row counts |
 | `/dataset/rows` | POST | rows for a requested seed list |
-| `/rollout` | POST | run a candidate on a row → reward + usage |
+| `/rollouts` | POST | run a candidate on a row → reward + usage |
 | `/health` | GET | liveness |
 
 The Python SDK also provides `Container`, `Container.serve()`,

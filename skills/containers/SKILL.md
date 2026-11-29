@@ -21,7 +21,7 @@ Read only what is needed for the specific container:
   formatting needs to match the shared wire shape.
 - `src/synth_containers/http_adapter.py` when using
   the reference FastAPI adapter.
-- Existing nearby containers in `synth-cookbooks-public/cookbooks/optimizers/gepa/*_container/` when
+- `openapi/container-contract-v1.yaml` and `docs/gepa_optimizer_contract.md` when
   the user is building a GEPA-compatible container.
 
 ## Design Boundary
