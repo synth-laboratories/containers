@@ -18,22 +18,27 @@ receipts — every guarantee the pool exists to provide. Every method here submi
 through the backend and polls for completion, which is slower per call and
 correct.
 
-Lifecycle coverage, as of 2026-08-03:
+Lifecycle coverage against Rhodes `/v1/pools*`:
 
-===============  ====================================================
-create           ``create_pool`` — ``POST /v1/pools``
-read             ``list_pools`` / ``get_pool`` / ``metrics``
+===============  ============================================================
+create           ``create_pool`` — ``POST /v1/pools`` (local Docker stack)
+read             ``list_pools`` / ``get_pool`` / ``get_pool_archive`` / ``metrics``
 update           ``update_pool`` (PATCH) / ``replace_pool`` (PUT)
-delete           ``delete_pool`` — archives; see the method note
+concurrency      ``set_pool_concurrency`` — ``PUT /v1/pools/{id}/concurrency``
+archive          ``archive_pool`` / ``delete_pool`` — ``POST /v1/pools/{id}/archive``
 metadata         ``pool_metadata``, free-form and uninterpreted
 tasks            list / create / update / delete
 image releases   create / register / list / get / bind / delete
-pause, resume    ``pause_pool`` / ``resume_pool``
-===============  ====================================================
+pause, resume    ``pause_pool`` / ``resume_pool`` (local Docker stack only)
+===============  ============================================================
 
-``pause_pool`` and ``resume_pool`` exist and target ``POST /v1/pools/{id}/pause``
-and ``/resume``. Backends predating the lifecycle migration still receive a
-typed `PoolStateError` instead of a bare 404.
+Hosted Rhodes (`PublicOriginGuard`) serves only org-scoped reads over `/v1`
+(`GET /v1/pools`, `GET /v1/pools/{id}`, `GET /v1/pools/{id}/archive`, and
+`GET /v1/rollouts/{id}`). Mutating `/v1/pools*` routes are served only on the
+local Docker stack and return `403 rhodes_customer_route_refused` on hosted
+origins. ``pause_pool`` and ``resume_pool`` surface hosted refusals, invalid
+state transitions (`409`), and pre-lifecycle backends (`404`) as a typed
+`PoolStateError`.
 """
 
 from __future__ import annotations
@@ -531,6 +536,11 @@ class PoolClient:
     async def get_pool(self, pool_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/pools/{pool_id}")
 
+    async def get_pool_archive(self, pool_id: str) -> dict[str, Any]:
+        """Read a pool's archive state and cleanup progress (served on hosted and local)."""
+
+        return await self._request("GET", f"/pools/{pool_id}/archive")
+
     async def create_pool(
         self,
         *,
@@ -575,32 +585,64 @@ class PoolClient:
 
         return await self._request("PUT", f"/pools/{pool_id}", payload=_pool_write_payload(payload))
 
-    async def delete_pool(self, pool_id: str) -> dict[str, Any]:
-        """Delete a pool.
+    async def set_pool_concurrency(self, pool_id: str, concurrency: int) -> dict[str, Any]:
+        """Update a pool's rollout concurrency cap (`PUT /v1/pools/{id}/concurrency`)."""
 
-        The model carries `status IN ('active','archived')` and an
-        `archived_at`, so this is expected to archive rather than hard-delete.
-        Confirm against a live backend before relying on either reading.
+        if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+            raise PoolClientError("concurrency must be an integer >= 1")
+        return await self._request(
+            "PUT",
+            f"/pools/{pool_id}/concurrency",
+            payload={"concurrency": concurrency},
+        )
+
+    async def archive_pool(self, pool_id: str) -> dict[str, Any]:
+        """Archive a pool idempotently (`POST /v1/pools/{id}/archive`).
+
+        Hides the pool from listing and refuses new rollouts (`pool_archived`).
+        A repeat call is idempotent and returns `already_archived`.
         """
 
-        return await self._request("DELETE", f"/pools/{pool_id}")
+        return await self._request("POST", f"/pools/{pool_id}/archive")
+
+    async def delete_pool(self, pool_id: str) -> dict[str, Any]:
+        """Archive a pool. Compatibility alias for `archive_pool`."""
+
+        return await self.archive_pool(pool_id)
 
     async def pause_pool(self, pool_id: str) -> dict[str, Any]:
-        """Stop admitting new rollouts; let in-flight work drain.
+        """Stop admitting new rollouts; let in-flight work drain (local Docker stack).
 
-        Against a pre-lifecycle backend this raises `PoolStateError` naming the
-        missing capability rather than surfacing a bare 404.
+        Raises `PoolStateError` if hosted Rhodes refuses the route
+        (`rhodes_customer_route_refused`), the pool is not in a pauseable state
+        (`409`), or the backend predates the lifecycle route (`404`).
         """
 
         return await self._transition(pool_id, "pause")
 
     async def resume_pool(self, pool_id: str) -> dict[str, Any]:
-        """Return a paused pool to `active`. See `pause_pool`."""
+        """Return a paused pool to `active` (local Docker stack). See `pause_pool`."""
 
         return await self._transition(pool_id, "resume")
 
     async def _transition(self, pool_id: str, verb: str) -> dict[str, Any]:
-        body = await self._request("POST", f"/pools/{pool_id}/{verb}", optional=True)
+        try:
+            body = await self._request("POST", f"/pools/{pool_id}/{verb}", optional=True)
+        except PoolClientError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, httpx.HTTPStatusError):
+                status = cause.response.status_code
+                detail = str(cause.response.text or "").strip()
+                if status == 403 and "rhodes_customer_route_refused" in detail:
+                    raise PoolStateError(
+                        f"pool {verb} is not served on hosted Rhodes origin "
+                        f"(POST /v1/pools/{pool_id}/{verb} refused: rhodes_customer_route_refused)"
+                    ) from exc
+                if status == 409:
+                    raise PoolStateError(
+                        f"pool {verb} refused for {pool_id}: {detail or 'invalid state'}"
+                    ) from exc
+            raise
         if not body:
             raise PoolStateError(
                 f"pool {verb} is not available on this backend: "

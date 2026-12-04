@@ -410,7 +410,7 @@ def test_real_client_uses_public_wire_paths_and_original_mutation_ids(tmp_path):
             return httpx.Response(200, json={"events": events(), "has_more": False})
         if path.endswith("/usage"):
             return httpx.Response(200, json={"rollout_id": "rollout-owned", "usage": {}})
-        if method == "DELETE":
+        if method == "POST" and path.endswith("/archive"):
             return httpx.Response(
                 200, json={"status": "archived", "provider_cleanup": {"complete": True}}
             )

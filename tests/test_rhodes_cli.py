@@ -127,7 +127,7 @@ PROJECT = "11111111-2222-4333-8444-555555555555"
 
 @pytest.mark.parametrize("arguments,method,path,params,body", [
     (["pools", "get", "pool"], "GET", "/v1/pools/pool", {}, None),
-    (["pools", "delete", "pool"], "DELETE", "/v1/pools/pool", {}, None),
+    (["pools", "delete", "pool"], "POST", "/v1/pools/pool/archive", {}, None),
     (["deployments", "get", "pool", "seed-1", "--project-id", PROJECT],
      "GET", "/v1/pools/pool/deployments/seed-1", {"project_id": PROJECT}, None),
     (["deployments", "operation", "pool", "op", "--project-id", PROJECT],

@@ -334,6 +334,134 @@ def test_pause_uses_the_public_lifecycle_route() -> None:
     assert asyncio.run(exercise())["status"] == PoolState.PAUSED
 
 
+def test_resume_uses_the_public_lifecycle_route() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/v1/pools/pool-1/resume"
+        return httpx.Response(
+            200,
+            json={"id": "pool-1", "status": PoolState.ACTIVE},
+            request=request,
+        )
+
+    async def exercise() -> dict[str, Any]:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            base_url="https://example.test", transport=transport
+        ) as transport_client:
+            client = PoolClient(api_key="test", client=transport_client)
+            return await client.resume_pool("pool-1")
+
+    assert asyncio.run(exercise())["status"] == PoolState.ACTIVE
+
+
+def test_pause_surfaces_hosted_origin_refusal_as_pool_state_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={
+                "error": {
+                    "code": "rhodes_customer_route_refused",
+                    "service": "rhodes",
+                    "stage": "public_origin_guard",
+                    "status": 403,
+                    "cause": "route_not_served_on_hosted_origin",
+                }
+            },
+            request=request,
+        )
+
+    async def exercise() -> None:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            base_url="https://example.test", transport=transport
+        ) as transport_client:
+            client = PoolClient(api_key="test", client=transport_client)
+            await client.pause_pool("pool-1")
+
+    with pytest.raises(PoolStateError, match="rhodes_customer_route_refused"):
+        asyncio.run(exercise())
+
+
+def test_resume_surfaces_state_conflict_as_pool_state_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"detail": "Pool 'pool-1' is 'archived', expected 'paused'."},
+            request=request,
+        )
+
+    async def exercise() -> None:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            base_url="https://example.test", transport=transport
+        ) as transport_client:
+            client = PoolClient(api_key="test", client=transport_client)
+            await client.resume_pool("pool-1")
+
+    with pytest.raises(PoolStateError, match="expected 'paused'"):
+        asyncio.run(exercise())
+
+
+def test_archive_and_delete_pool_use_post_archive_route() -> None:
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={"pool_id": "pool-1", "status": "archived", "archive": {"state": "archived"}},
+                request=request,
+            )
+        state = "already_archived" if len(seen) > 1 else "archived"
+        return httpx.Response(200, json={"pool_id": "pool-1", "status": state}, request=request)
+
+    async def exercise() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            base_url="https://example.test", transport=transport
+        ) as transport_client:
+            client = PoolClient(api_key="test", client=transport_client)
+            first = await client.archive_pool("pool-1")
+            second = await client.delete_pool("pool-1")
+            status = await client.get_pool_archive("pool-1")
+            return first, second, status
+
+    first, second, status = asyncio.run(exercise())
+    assert seen == [
+        ("POST", "/v1/pools/pool-1/archive"),
+        ("POST", "/v1/pools/pool-1/archive"),
+        ("GET", "/v1/pools/pool-1/archive"),
+    ]
+    assert first["status"] == "archived"
+    assert second["status"] == "already_archived"
+    assert status["archive"]["state"] == "archived"
+
+
+def test_set_pool_concurrency_validates_and_uses_put_route() -> None:
+    seen: list[tuple[str, str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"pool_id": "pool-1", "concurrency": 4}, request=request)
+
+    async def exercise() -> dict[str, Any]:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            base_url="https://example.test", transport=transport
+        ) as transport_client:
+            client = PoolClient(api_key="test", client=transport_client)
+            for bad in (0, -2, True, "4"):
+                with pytest.raises(PoolClientError, match="concurrency must be an integer >= 1"):
+                    await client.set_pool_concurrency("pool-1", bad)  # type: ignore[arg-type]
+            return await client.set_pool_concurrency("pool-1", 4)
+
+    result = asyncio.run(exercise())
+    assert result["concurrency"] == 4
+    assert seen == [("PUT", "/v1/pools/pool-1/concurrency", {"concurrency": 4})]
+
+
 def test_create_image_release_refuses_backend_hash_mismatch() -> None:
     archive = b"deterministic-build-context"
     unexpected = hashlib.sha256(b"different").hexdigest()

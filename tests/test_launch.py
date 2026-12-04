@@ -366,9 +366,14 @@ def test_evals_images_catalog_loads() -> None:
     # An optional sibling source tree is not part of a clean Containers install.
     # Explicit enrollment keeps the interop check strict without accidentally
     # selecting another session's incomplete/dirty checkout on the owner's host.
-    catalog = os.environ.get("SYNTH_EVALS_IMAGE_CATALOG")
+    catalog = os.environ.get("SYNTH_EVALS_IMAGE_CATALOG") or os.environ.get(
+        "SYNTH_EVALS_IMAGES_DIR"
+    )
     if not catalog:
-        pytest.skip("Evals source integration requires SYNTH_EVALS_IMAGE_CATALOG")
+        pytest.skip(
+            "Evals source integration requires SYNTH_EVALS_IMAGE_CATALOG "
+            "(or SYNTH_EVALS_IMAGES_DIR)"
+        )
     root = Path(catalog)
     specs = load_catalog(root)
     assert set(specs) >= {
