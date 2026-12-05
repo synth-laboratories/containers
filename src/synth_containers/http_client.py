@@ -72,11 +72,12 @@ class HTTPContainerClient:
         *,
         payload: dict[str, Any] | None = None,
         optional: bool = False,
+        params: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         last_error: Exception | None = None
         for attempt in range(self._max_retries + 1):
             try:
-                response = await self._client.request(method.upper(), path, json=payload)
+                response = await self._client.request(method.upper(), path, json=payload, params=params)
                 if optional and response.status_code == 404:
                     return {}
                 response.raise_for_status()
@@ -173,8 +174,10 @@ class HTTPContainerClient:
     async def annotations(self, rollout_id: str) -> dict[str, Any]:
         return await self._get(f"/rollouts/{rollout_id}/annotations", optional=True)
 
-    async def events(self, rollout_id: str) -> dict[str, Any]:
-        return await self._get(f"/rollouts/{rollout_id}/events", optional=True)
+    async def events(self, rollout_id: str, *, after: int = 0, limit: int = 1000) -> dict[str, Any]:
+        return await self._request(
+            "GET", f"/rollouts/{rollout_id}/events", params={"after": after, "limit": limit}, optional=True
+        )
 
     async def trace(self, rollout_id: str) -> dict[str, Any]:
         return await self._get(f"/rollouts/{rollout_id}/trace", optional=True)
