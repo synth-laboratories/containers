@@ -60,12 +60,23 @@ class JournalProducer:
         attempt = uuid5(self.run_id, "attempt")
         events: list[dict[str, Any]] = []
         state = payload.get("status") or payload.get("state")
-        observed = kind in ("trace.opened", "eval.run.terminal") or (
+        run_body = {"workload": "containers"}
+        if kind == "harbor.trial.opened":
+            try:
+                job_id = str(UUID(payload["harbor_job_id"]))
+                trial_id = str(UUID(payload["harbor_trial_id"]))
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("event_log_harbor_trial_identity_invalid") from exc
+            expected = uuid5(NAMESPACE_URL, "synth-containers/rollout/" + trial_id)
+            if self.run_id != expected or self.producer_id != uuid5(expected, "journal/harbor:" + trial_id):
+                raise ValueError("event_log_harbor_trial_identity_mismatch")
+            run_body["harbor_job_id"] = job_id
+        observed = kind in ("trace.opened", "eval.run.terminal", "harbor.trial.opened") or (
             kind == "snapshot" and state == "running"
         )
         if observed and not self.attempt_declared:
             events = [
-                self._event(self.seq, "run", self.run_id, {"workload": "containers"}),
+                self._event(self.seq, "run", self.run_id, run_body),
                 self._event(self.seq + 1, "request", request, {"operation": "expand"}),
                 self._event(self.seq + 2, "attempt", attempt, {"request": str(request)}),
             ]

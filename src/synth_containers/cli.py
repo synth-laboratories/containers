@@ -120,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
     journal.add_argument("--follow", action="store_true")
     journal.add_argument("--timeout-seconds", type=float, default=300)
 
+    import_trial = sub.add_parser("harbor-trial-journal", help="export a sealed Docker Harbor trial as a Glyph journal")
+    import_trial.add_argument("trial", type=Path)
+    import_trial.add_argument("journal", type=Path)
+
     stage = sub.add_parser("harbor-stage", help="bind a native Harbor task to a prebuilt image")
     stage.add_argument("source", type=Path)
     stage.add_argument("destination", type=Path)
@@ -147,6 +151,15 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        if args.command == "harbor-trial-journal":
+            from .harbor_trial_journal import export_trial
+
+            try:
+                receipt = export_trial(args.trial, args.journal)
+            except (ValueError, OSError) as error:
+                parser.exit(1, f"harbor-trial-journal: {error}\n")
+            print(json.dumps(receipt, sort_keys=True))
+            return 0
         if args.command == "harbor-image-context":
             from .harbor_environment import inspect_harbor_package
             from .harbor_image_context import freeze_harbor_image_context
