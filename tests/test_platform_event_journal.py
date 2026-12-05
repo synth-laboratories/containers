@@ -226,6 +226,26 @@ def test_closed_log_refuses_control_and_semantic_records(tmp_path: Path) -> None
         log.append("status", {"status": "completed"})
 
 
+@pytest.mark.parametrize("damage", ["duplicate_close", "boolean_watermark"])
+def test_recovery_requires_one_integer_terminal_watermark(tmp_path: Path, damage: str) -> None:
+    journal = tmp_path / "events.jsonl"
+    log = RolloutEventLog(rollout_id="terminal", stream_id="stream:terminal", journal_path=journal)
+    log.mark_closed()
+    sealed = journal.read_text(encoding="utf-8")
+    recovered = RolloutEventLog.recover(rollout_id=log.rollout_id, stream_id=log.stream_id, journal_path=journal)
+    assert recovered.closed and recovered.high_water == 0
+    if damage == "duplicate_close":
+        journal.write_text(sealed + sealed, encoding="utf-8")
+        reason = "event_log_record_after_close"
+    else:
+        record = json.loads(sealed)
+        record["high_water"] = False
+        journal.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        reason = "event_log_close_high_water_mismatch"
+    with pytest.raises(ValueError, match=reason):
+        RolloutEventLog.recover(rollout_id=log.rollout_id, stream_id=log.stream_id, journal_path=journal)
+
+
 def test_concurrent_appends_are_gap_free_and_recoverable(tmp_path: Path) -> None:
     journal = tmp_path / "events.jsonl"
     log = RolloutEventLog(

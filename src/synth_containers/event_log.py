@@ -747,9 +747,12 @@ class RolloutEventLog:
                 raise ValueError(f"event_log_malformed_json_line:{line_number}") from exc
             if not isinstance(row, dict):
                 raise ValueError(f"event_log_record_must_be_object:{line_number}")
+            if closed:
+                raise ValueError(f"event_log_record_after_close:{line_number}")
             record = row.get("record")
             if record == "closed":
-                if row.get("high_water") != log._high_water:
+                high_water = row.get("high_water")
+                if type(high_water) is not int or high_water != log._high_water:
                     raise ValueError(f"event_log_close_high_water_mismatch:{line_number}")
                 declared_head = row.get("chain_head")
                 if declared_head is not None and declared_head != log.chain_head:
@@ -764,8 +767,6 @@ class RolloutEventLog:
                 continue
             if record != "envelope" or not isinstance(row.get("envelope"), dict):
                 raise ValueError(f"event_log_unknown_record:{line_number}")
-            if closed:
-                raise ValueError(f"event_log_record_after_close:{line_number}")
             envelope = LogEnvelope.from_dict(row["envelope"])
             if envelope.sequence is not None:
                 if envelope.sequence != expected_sequence:
