@@ -110,6 +110,10 @@ conflicts = [
 where = ["src"]
 include = ["synth_containers", "synth_containers.*"]
 
+[tool.setuptools.data-files]
+"share/synth-containers/openapi" = ["openapi/container-contract-v1.yaml", "openapi/container-contract-v2.yaml"]
+"share/synth-containers/contracts/rollout-v2" = ["contracts/fixtures/rollout-v2/wire.json"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
