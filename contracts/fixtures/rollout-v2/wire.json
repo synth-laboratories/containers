@@ -12,13 +12,83 @@
     "trace_correlation_id": "trace-2",
     "status": "completed",
     "success_status": "success",
-    "reward_info": {"outcome_reward": 0}
+    "reward_info": {
+      "outcome_reward": 0
+    }
   },
   "unscored": {
     "rollout_id": "roll-3",
     "trace_correlation_id": "trace-3",
     "status": "failed",
     "success_status": "failed",
-    "reward_info": {"outcome_reward": null}
+    "reward_info": {
+      "outcome_reward": null
+    }
+  },
+  "event_pages": [
+    {
+      "rollout_id": "roll-2",
+      "stream_id": "sse",
+      "cursor": {
+        "kind": "sequence",
+        "after": 0,
+        "high_water": 2,
+        "closed": true,
+        "next": 1,
+        "has_more": true
+      },
+      "events": [
+        {
+          "schema": "synth.trace-stream-event.v1",
+          "kind": "env.step",
+          "ts": "2026-12-05T21:30:37.058519Z",
+          "control": false,
+          "payload": {
+            "step": 1
+          },
+          "digest": "2c7887fff4de8dd9",
+          "digest_schema": "synth.envelope-digest.v2",
+          "sequence": 1,
+          "event_id": "1",
+          "rollout_id": "roll-2"
+        }
+      ]
+    },
+    {
+      "rollout_id": "roll-2",
+      "stream_id": "sse",
+      "cursor": {
+        "kind": "sequence",
+        "after": 1,
+        "high_water": 2,
+        "closed": true,
+        "next": 2,
+        "has_more": false
+      },
+      "events": [
+        {
+          "schema": "synth.trace-stream-event.v1",
+          "kind": "env.step",
+          "ts": "2026-12-05T21:30:37.058962Z",
+          "control": false,
+          "payload": {
+            "step": 2
+          },
+          "digest": "dcb94c15eeb8b53e",
+          "digest_schema": "synth.envelope-digest.v2",
+          "sequence": 2,
+          "event_id": "2",
+          "rollout_id": "roll-2"
+        }
+      ]
+    }
+  ],
+  "v1_missing_success_status": {
+    "rollout_id": "roll-2",
+    "trace_correlation_id": "trace-2",
+    "status": "completed",
+    "reward_info": {
+      "outcome_reward": 0
+    }
   }
 }
