@@ -55,6 +55,8 @@ from .trace_bundle import (
 
 
 from .state_records import (
+    load_materialized_task_instances,
+    persist_materialized_task_instances,
     PolicyConfig as PolicyConfig,
     PolicyRevision as PolicyRevision,
     RewardNode as RewardNode,
@@ -92,7 +94,7 @@ class CompatPlatform:
         self.stream_bindings: dict[str, tuple[str, str]] = {}
         self.pins: dict[str, RolloutPin] = {}
         self.materialized_task_instances: dict[str, dict[str, Any]] = (
-            self._load_materialized_task_instances()
+            load_materialized_task_instances(self.storage_root)
         )
         self.policy_configs: dict[str, PolicyConfig] = {}
         self.policy_revisions: dict[str, PolicyRevision] = {}
@@ -119,33 +121,6 @@ class CompatPlatform:
         self._seed_default_policies()
         self._recover_checkpoints()
         self._recover_completed_rollouts()
-
-    def _task_instances_path(self) -> Path:
-        return self.storage_root / "task_instances.json"
-
-    def _load_materialized_task_instances(self) -> dict[str, dict[str, Any]]:
-        path = self._task_instances_path()
-        if not path.is_file():
-            return {}
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(payload, list):
-            raise RuntimeError("task_instances_unrecoverable: expected an array")
-        rows: dict[str, dict[str, Any]] = {}
-        for row in payload:
-            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
-                raise RuntimeError("task_instances_unrecoverable: invalid instance")
-            rows[row["id"]] = row
-        return rows
-
-    def _persist_materialized_task_instances_locked(self) -> None:
-        path = self._task_instances_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(list(self.materialized_task_instances.values()), sort_keys=True),
-            encoding="utf-8",
-        )
-        os.replace(temporary, path)
 
     def _durable_key(self, rollout_id: str) -> str:
         return hashlib.sha256(rollout_id.encode("utf-8")).hexdigest()
@@ -598,7 +573,7 @@ class CompatPlatform:
                     },
                 )
                 rows.append(dict(row))
-            self._persist_materialized_task_instances_locked()
+            persist_materialized_task_instances(self.storage_root, self.materialized_task_instances)
             return rows
 
     def task_catalog_payload(self) -> dict[str, Any]:

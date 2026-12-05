@@ -9,6 +9,33 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+
+def load_materialized_task_instances(root: Path) -> dict[str, dict[str, Any]]:
+    path = root / "task_instances.json"
+    if not path.is_file():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, list):
+        raise RuntimeError("task_instances_unrecoverable: expected an array")
+    rows: dict[str, dict[str, Any]] = {}
+    for row in payload:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            raise RuntimeError("task_instances_unrecoverable: invalid instance")
+        rows[row["id"]] = row
+    return rows
+
+
+def persist_materialized_task_instances(root: Path, instances: dict[str, dict[str, Any]]) -> None:
+    path = root / "task_instances.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(list(instances.values()), sort_keys=True),
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+
+
 def _digest(payload: Any) -> str:
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
