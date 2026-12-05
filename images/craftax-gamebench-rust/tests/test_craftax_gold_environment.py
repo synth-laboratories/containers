@@ -335,6 +335,10 @@ def test_craftax_react_relays_gold_through_http(gold_http, monkeypatch, tmp_path
     assert body["kind"] == "frame"
     scored = client.post("/reward", json={"rollout_id": rid, "mode": "terminal"}).json()
     assert scored["reward"] == 0.5
+    journal = app.state.platform.logs[rid].journal_path
+    rows = [json.loads(line) for line in journal.read_text().splitlines()]
+    judgment, = [row["body"] for row in rows if row["kind"] == "judgment"]
+    assert judgment["value"] == {"kind": "measured", "unit": "craftax_reward", "value": scored["reward"]}
 
 
 def test_craftax_goex_captures_and_forks_true_environment_and_policy_state(

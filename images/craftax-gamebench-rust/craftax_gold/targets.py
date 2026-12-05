@@ -178,6 +178,13 @@ CRAFTAX_REACT = TargetSpec(
     scale_leases=10,
     retention="run",
     reward_kind=RewardKind.ENV_SUM,
+    reward_definition={
+        "primary_metric": "craftax.episode_return",
+        "version": "craftax.env-signal-sum.v1",
+        "units": "craftax_reward",
+        "intent": "Sum of emitted environment signals",
+        "source_kind": "deterministic_metric",
+    },
     live_reward=True,
     live_frames="native",
     true_checkpoint="unsupported",
