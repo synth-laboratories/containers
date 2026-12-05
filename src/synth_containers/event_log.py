@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import math
 import os
@@ -15,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable
 
+from .glyph_journal import JournalProducer, SCHEMA as GLYPH_SCHEMA
 from .tracing.capture.redaction import assert_no_secrets
 from .stream_cursor import (
     StreamCursorError, StreamCursorV1, StreamWatermarkV1,
@@ -318,6 +320,13 @@ class RolloutEventLog:
     _items: list[LogEnvelope] = field(default_factory=list)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     _changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
+
+    _producer: JournalProducer = field(init=False, repr=False)
+    _journal_bytes: int = field(default=0, init=False, repr=False)
+    _legacy_journal: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._producer = JournalProducer.for_stream(self.rollout_id, self.stream_id)
 
     @property
     def high_water(self) -> int:
@@ -709,12 +718,18 @@ class RolloutEventLog:
         if self.journal_path is None:
             return
         self.journal_path.parent.mkdir(parents=True, exist_ok=True)
-        encoded = json.dumps(row, sort_keys=True, separators=(",", ":"), default=str)
-        with self.journal_path.open("a", encoding="utf-8") as handle:
-            handle.write(encoded)
-            handle.write("\n")
+        physical = row if self._legacy_journal else self._producer.envelope(row)
+        encoded = (json.dumps(physical, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+        with self.journal_path.open("ab") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            if os.fstat(handle.fileno()).st_size != self._journal_bytes:
+                raise RuntimeError("event_log_writer_stale")
+            if handle.write(encoded) != len(encoded):
+                raise OSError("event_log_short_write")
             handle.flush()
             os.fsync(handle.fileno())
+            self._journal_bytes += len(encoded)
+            self._producer.seq += 1
         directory = os.open(self.journal_path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory)
@@ -735,7 +750,10 @@ class RolloutEventLog:
             return log
         closed = False
         expected_sequence = 1
+        epochs = {}
+        glyph_format = None
         raw = journal_path.read_bytes()
+        log._journal_bytes = len(raw)
         if raw and not raw.endswith(b"\n"):
             raise ValueError("event_log_incomplete_tail")
         for line_number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
@@ -749,6 +767,14 @@ class RolloutEventLog:
                 raise ValueError(f"event_log_record_must_be_object:{line_number}")
             if closed:
                 raise ValueError(f"event_log_record_after_close:{line_number}")
+            glyph_row = row.get("schema") == GLYPH_SCHEMA
+            if glyph_format is not None and glyph_format != glyph_row:
+                raise ValueError(f"event_log_mixed_journal_format:{line_number}")
+            glyph_format = glyph_row
+            if glyph_row:
+                row = log._producer.recover_record(row, epochs)
+            else:
+                log._legacy_journal = True
             record = row.get("record")
             if record == "closed":
                 high_water = row.get("high_water")

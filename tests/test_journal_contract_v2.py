@@ -145,13 +145,13 @@ def test_tampered_journal_fails_the_chain_check_on_recovery(tmp_path: Path) -> N
     rewritten = []
     for line in lines:
         row = json.loads(line)
-        envelope = row.get("envelope") or {}
+        envelope = row["body"].get("envelope") or {}
         if envelope.get("sequence") == 2:
             # A consistent mutation: change the payload AND recompute the
             # per-event digest so only the chain betrays the rewrite.
             envelope["payload"] = {"step": 999}
             envelope["digest"] = envelope_digest("env.step", 2, {"step": 999})
-            row["envelope"] = envelope
+            row["body"]["envelope"] = envelope
         rewritten.append(json.dumps(row, sort_keys=True, separators=(",", ":")))
     journal.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
 
