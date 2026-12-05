@@ -359,3 +359,20 @@ def test_events_page_parses_against_the_openapi_schema(tmp_path: Path) -> None:
         for error in validator.iter_errors(page)
     ]
     assert not errors, f"events page does not satisfy RolloutEventsPage: {errors}"
+
+
+def test_rollout_attempt_identity_survives_replay_and_restart(tmp_path: Path) -> None:
+    client = TestClient(_make_app(tmp_path)[0])
+    identity = dict(seed=0, replicate_index=2, attempt_index=1, retry_of="prior", policy_version="p1")
+    body = {**identity, "rollout_id": ROLLOUT_ID, "task_instance_id": "suite:7",
+            "policy_ref": {"harness": "gym_loop", "config": "echo"}}
+    for _ in range(2):
+        response = client.post("/rollouts", json=body)
+        assert response.status_code == 200, response.text
+        assert {key: response.json()[key] for key in identity} == identity
+    for key, alternate in (("seed", 7), ("replicate_index", 3), ("policy_version", "p2")):
+        conflict = client.post("/rollouts", json={**body, key: alternate})
+        assert conflict.status_code == 409
+        assert conflict.json()["error"] == "rollout_identity_conflict"
+    recovered = TestClient(_make_app(tmp_path)[0]).get(f"/rollouts/{ROLLOUT_ID}").json()
+    assert {key: recovered[key] for key in identity} == identity

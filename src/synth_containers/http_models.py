@@ -120,7 +120,11 @@ class RolloutTelemetryModel(StrictModel):
 
 class RolloutRequestModel(StrictModel):
     rollout_id: str | None = None
-    seed: int | None = None
+    replicate_index: int | None = Field(default=None, ge=0, strict=True)
+    attempt_index: int | None = Field(default=None, ge=0, strict=True)
+    retry_of: str | None = None
+    policy_version: str | None = None
+    seed: int | None = Field(default=None, strict=True)
     trace_correlation_id: str | None = None
     trial_id: str | None = None
     submission_mode: str | None = None

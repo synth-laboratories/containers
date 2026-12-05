@@ -92,3 +92,18 @@ def test_parse_reward_post_xor() -> None:
     req = parse_reward_post({"rollout_id": "r1"})
     assert req.mode == "terminal"
     assert req.rescore is False
+
+
+def test_v2_rollout_identity_survives_parse_and_dump():
+    identity = dict(replicate_index=0, attempt_index=1, retry_of="prior", policy_version="p2", seed=0)
+    body = {"policy_ref": {"harness": "react", "config": "test"}, "task_instance_id": "suite:3"}
+    request = parse_create_rollout({**body, **identity})
+    assert request.resolved_seed() == 0
+    assert parse_create_rollout(body).resolved_seed() == 3
+    assert to_platform_dict(request).items() >= identity.items()
+
+
+@pytest.mark.parametrize("key,value", [("seed", True), ("replicate_index", -1), ("attempt_index", False)])
+def test_v2_rollout_identity_refuses_invalid_dimensions(key, value):
+    with pytest.raises(RequestParseError, match=key):
+        parse_create_rollout({"policy_ref": {"harness": "react", "config": "test"}, key: value})
