@@ -56,6 +56,10 @@ def test_atomic_export_and_reopen(trial):
     rows = [json.loads(line) for line in journal.read_bytes().splitlines()]
     (run,) = [row for row in rows if row["kind"] == "run"]
     assert run["body"] == {"harbor_job_id": first["harbor_job_id"], "workload": "containers"}
+    opening = next(row["body"]["envelope"]["payload"] for row in rows
+                   if row["kind"] == "containers:rollout")
+    assert first["environment"] == "docker"
+    assert "environment" not in opening
     (judgment,) = [row for row in rows if row["kind"] == "judgment"]
     assert judgment["body"]["value"] == {"kind": "measured", "value": 0, "unit": "harbor_reward"}
     journal.write_bytes(b"\n".join(journal.read_bytes().splitlines()[:-2]) + b"\n")

@@ -96,7 +96,6 @@ def _load(trial_dir: Path) -> tuple[dict, str, str, float | None]:
         "harbor_trial_id": trial_id,
         "source_digests": sources,
         "harbor_version": "0.26.0",
-        "environment": "docker",
     }
     return opening, state, trial["finished_at"], value
 
@@ -146,7 +145,8 @@ def export_trial(trial_dir: Path, destination: Path) -> dict:
         retained.closed
         and len(events) == 2
         and events[0].kind == "harbor.trial.opened"
-        and events[0].payload == opening
+        # Earlier candidate journals also carried the verified Docker backend here.
+        and events[0].payload in (opening, {**opening, "environment": "docker"})
         and events[1].kind == "status"
         and events[1].payload == {"status": state, "harbor_finished_at": finished_at}
     ):
@@ -165,6 +165,7 @@ def export_trial(trial_dir: Path, destination: Path) -> dict:
         raise ValueError("harbor_journal_judgment_conflict")
     return {
         **opening,
+        "environment": "docker",
         "status": state,
         "reward": reward,
         "journal_sha256": hashlib.sha256(lines).hexdigest(),
