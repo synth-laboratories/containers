@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 
 from fastapi.testclient import TestClient
 
@@ -267,20 +268,57 @@ def test_declared_terminal_reward_has_stable_typed_semantics_and_missing_stays_m
     spec = replace(HARBOR_PUBLIC, task_family="craftax", task_id="craftax", reward_definition=definition)
     digests = []
     for i, terminal in enumerate([{"status":"scored","value":0.0},{"status":"scored","value":2.0},{"status":"absent","value":None}]):
-        log=RolloutEventLog(rollout_id=f"typed-{i}",stream_id=f"stream:{i}")
-        log.append("reward_signal",{"value":terminal["value"]});log.mark_closed()
+        journal = tmp_path / f"typed-{i}.jsonl"
+        args = dict(rollout_id=f"typed-{i}", stream_id=f"stream:{i}", journal_path=journal)
+        log = RolloutEventLog(**args)
+        log.append("trace.opened", {"rollout_id": log.rollout_id})
+        log = RolloutEventLog.recover(**args)
+        log.append("reward_signal", {"value": terminal["value"]})
+        log.append("status", {"status": "completed"})
+        log.mark_closed()
         archive=tmp_path/f"typed-{i}.zip"
         result=materialize_harbor_trace_bundle(output_path=archive,spec=spec,log=log,seal={},pin={"task_instance_id":"seed:1","terminal_reward":terminal},status="completed")
         bundle=LocalTraceBundle.extract_archive(archive,tmp_path/f"bundle-{i}")
         inspected=load_bundle(bundle.root)[0]
         assert inspect_trace_input(archive).trusted
         assert result.bundle_digest==bundle.read_manifest()["content_digest"]
+        facts = [json.loads(line) for line in journal.read_text().splitlines()]
+        judgments = [fact for fact in facts if fact["kind"] == "judgment"]
+        assert [f["kind"] for f in facts if f["kind"] in ("run", "request", "attempt", "finish")] == [
+            "run", "request", "attempt", "finish"
+        ]
         if terminal["status"]=="absent":
+            assert judgments == []
             assert inspected.evidence is None or not inspected.evidence.reward_records
         else:
             reward=inspected.evidence.reward_records[0]
             assert reward.value==terminal["value"]
             assert str(reward.subject.kind)=="trace"
             assert inspected.evidence.reward_definitions[0].units=="craftax_reward"
+            judgment, = judgments
+            assert judgment["body"]["reward_record_id"] == reward.reward_record_id
+            assert judgment["body"]["value"] == {
+                "kind": "measured", "value": reward.value, "unit": "craftax_reward",
+            }
+            recovered = RolloutEventLog.recover(**args)
+            original = journal.read_bytes()
+            recovered.record_judgment(reward, unit="craftax_reward")
+            assert journal.read_bytes() == original
             digests.append(reward.reward_digest)
     assert digests[0]==digests[1], "reward values and run IDs must not change the definition"
+
+
+def test_harbor_capture_compares_closed_work_with_declarations():
+    from synth_containers.platform.trace_bundle import _capture_completeness
+
+    source = {"declared_record_count": 2, "high_water": 2, "closed": True}
+    events = [{"kind": "span.agent.opened"}, {"kind": "span.agent.closed"}]
+    assert _capture_completeness(source, events).capture_status == "complete"
+    incomplete = _capture_completeness(source, events[:1])
+    assert incomplete.capture_status == "partial"
+    assert incomplete.expected_record_count == 2 and incomplete.captured_record_count == 1
+    assert incomplete.agent_events == "partial"
+    assert _capture_completeness(source, list(reversed(events))).capture_status == "partial"
+    live = _capture_completeness(dict(source, closed=False, declared_record_count=None), events)
+    assert live.expected_record_count is None
+    assert not live.terminal_event_observed

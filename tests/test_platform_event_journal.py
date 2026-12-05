@@ -32,7 +32,7 @@ def test_compat_journal_persists_before_poll_and_recovers(tmp_path: Path) -> Non
     stream = prepared.json()["stream"]
     journal = next((tmp_path / "event_logs").glob("*.jsonl"))
     control_rows = [json.loads(line) for line in journal.read_text().splitlines()]
-    assert control_rows[0]["envelope"]["kind"] == "stream.subscribed"
+    assert control_rows[0]["body"]["envelope"]["kind"] == "stream.subscribed"
 
     started = client.post(
         "/rollouts",
@@ -164,7 +164,7 @@ def test_published_payload_cannot_drift_after_persist(tmp_path: Path) -> None:
     first_view = envelope.to_dict()
     first_view["payload"]["nested"]["value"] = 888
     published = log.after(0)[0].to_dict()
-    persisted = json.loads(journal.read_text().strip())["envelope"]
+    persisted = json.loads(journal.read_text().strip())["body"]["envelope"]
     assert published["payload"] == persisted["payload"] == {"nested": {"value": 1}}
 
 
@@ -224,6 +224,26 @@ def test_closed_log_refuses_control_and_semantic_records(tmp_path: Path) -> None
         log.append_control("stream.subscribed", {"ready": True})
     with pytest.raises(RuntimeError, match="event_log_closed"):
         log.append("status", {"status": "completed"})
+
+
+@pytest.mark.parametrize("damage", ["duplicate_close", "boolean_watermark"])
+def test_recovery_requires_one_integer_terminal_watermark(tmp_path: Path, damage: str) -> None:
+    journal = tmp_path / "events.jsonl"
+    log = RolloutEventLog(rollout_id="terminal", stream_id="stream:terminal", journal_path=journal)
+    log.mark_closed()
+    sealed = journal.read_text(encoding="utf-8")
+    recovered = RolloutEventLog.recover(rollout_id=log.rollout_id, stream_id=log.stream_id, journal_path=journal)
+    assert recovered.closed and recovered.high_water == 0
+    if damage == "duplicate_close":
+        journal.write_text(sealed + sealed, encoding="utf-8")
+        reason = "event_log_record_after_close"
+    else:
+        record = json.loads(sealed)
+        record["body"]["high_water"] = False
+        journal.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        reason = "event_log_close_high_water_mismatch"
+    with pytest.raises(ValueError, match=reason):
+        RolloutEventLog.recover(rollout_id=log.rollout_id, stream_id=log.stream_id, journal_path=journal)
 
 
 def test_concurrent_appends_are_gap_free_and_recoverable(tmp_path: Path) -> None:
@@ -446,3 +466,37 @@ def test_nested_harbor_child_uses_resource_ref_shape(tmp_path: Path) -> None:
             "reward_url": "/rollouts/nested:child/reward",
         },
     }
+
+
+def test_glyph_journal_recovers_and_fences_an_old_writer(tmp_path: Path) -> None:
+    journal = tmp_path / "events.jsonl"
+    args = dict(rollout_id="glyph", stream_id="stream:glyph", journal_path=journal)
+    first = RolloutEventLog(**args)
+    first.append("observation", {"step": 0})
+    second = RolloutEventLog.recover(**args)
+    second.append("observation", {"step": 1})
+    with pytest.raises(RuntimeError, match="event_log_writer_stale"):
+        first.append("observation", {"step": 2})
+    rows = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert all(row["schema"] == "synth.trace-stream-event.v2" for row in rows)
+    assert rows[0]["producer_id"] == rows[1]["producer_id"]
+    assert rows[0]["epoch"] != rows[1]["epoch"]
+    assert [row["seq"] for row in rows] == [0, 0]
+    assert RolloutEventLog.recover(**args).high_water == 2
+    rows[0]["run_id"] = rows[0]["event_id"]
+    journal.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(ValueError, match="event_log_glyph_identity_mismatch"):
+        RolloutEventLog.recover(**args)
+
+
+def test_legacy_open_journal_retains_its_format_after_recovery(tmp_path: Path) -> None:
+    journal = tmp_path / "events.jsonl"
+    args = dict(rollout_id="legacy", stream_id="stream:legacy", journal_path=journal)
+    first = RolloutEventLog(**args).append("observation", {"step": 0})
+    legacy = {"record": "envelope", "envelope": first.to_dict()}
+    journal.write_text(json.dumps(legacy) + "\n")
+    log = RolloutEventLog.recover(**args)
+    log.append("observation", {"step": 1})
+    log.mark_closed()
+    assert all("record" in json.loads(line) for line in journal.read_text().splitlines())
+    assert RolloutEventLog.recover(**args).high_water == 2

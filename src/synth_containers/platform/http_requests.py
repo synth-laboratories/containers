@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, cast
 
 from ..event_log import validate_rollout_id
+from .state_records import _seed_from_task_instance_id
 
 _CREATE = "POST /rollouts"
 _PREPARE = "POST /rollouts/prepare"
@@ -69,8 +70,18 @@ class CreateRolloutRequest:
     policy_revision_id: Optional[str] = None
     checkpoint_schedule: Optional[dict[str, Any]] = None
     resume_from_checkpoint_id: Optional[str] = None
+    replicate_index: int | None = None
+    attempt_index: int | None = None
+    retry_of: str | None = None
+    policy_version: str | None = None
+    seed: int | None = None
     # Live annotation protocol pin. None means no observer runs for this rollout.
     annotation_protocol_revision_id: Optional[str] = None
+
+    def resolved_seed(self) -> int:
+        if self.seed is not None:
+            return self.seed
+        return _seed_from_task_instance_id(self.task_instance_id)
 
 
 @dataclass(frozen=True)
@@ -168,7 +179,17 @@ def parse_create_rollout(
     for name, value in (("max_steps", max_steps), ("max_calls", max_calls)):
         if value is not None and value <= 0:
             raise RequestParseError(f"{operation}: {name} must be greater than zero")
+    replicate_index = _optional_int(raw, "replicate_index", operation=operation)
+    attempt_index = _optional_int(raw, "attempt_index", operation=operation)
+    for name, index in (("replicate_index", replicate_index), ("attempt_index", attempt_index)):
+        if index is not None and index < 0:
+            raise RequestParseError(f"{operation}: {name} must be nonnegative")
     return CreateRolloutRequest(
+        replicate_index=replicate_index,
+        attempt_index=attempt_index,
+        retry_of=_optional_str(raw, "retry_of", operation=operation),
+        policy_version=_optional_str(raw, "policy_version", operation=operation),
+        seed=_optional_int(raw, "seed", operation=operation),
         rollout_id=rollout_id,
         telemetry=telemetry,
         policy_ref=policy_ref,
@@ -226,6 +247,11 @@ def to_platform_dict(req: CreateRolloutRequest) -> dict[str, Any]:
         "outcome": req.outcome,
         "slot": req.slot,
         "stream_slot": req.slot,
+        "replicate_index": req.replicate_index,
+        "attempt_index": req.attempt_index,
+        "retry_of": req.retry_of,
+        "policy_version": req.policy_version,
+        "seed": req.seed,
         "metadata": req.metadata,
         "max_steps": req.max_steps,
         "max_calls": req.max_calls,

@@ -1,6 +1,6 @@
 [project]
 name = "synth-containers"
-version = "0.4.7.dev2026111901"
+version = "0.5.0"
 description = "Shared Synth container and environment runtime substrate"
 authors = [{name = "Synth Laboratories", email = "josh@usesynth.ai"}]
 readme = "README.md"
@@ -37,6 +37,7 @@ dev = [
     "cryptography>=50.0.0",
     "urllib3>=2.7.0",
     "pytest>=8.0.0",
+    "pytest-asyncio>=0.24",
     "twine>=5.0.0",
     "ruff>=0.6.0",
     "ty==0.0.86",
@@ -53,6 +54,7 @@ dev = [
     # Contract conformance tests (tests/test_metadata_contract.py) validate the
     # producer-generated golden fixtures against openapi/container-contract-v1.yaml.
     "pytest>=8.0.0",
+    "pytest-asyncio>=0.24",
     "pyyaml>=6.0.0",
     "jsonschema>=4.21.0",
 ]
@@ -107,6 +109,10 @@ conflicts = [
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["synth_containers", "synth_containers.*"]
+
+[tool.setuptools.data-files]
+"share/synth-containers/openapi" = ["openapi/container-contract-v1.yaml", "openapi/container-contract-v2.yaml"]
+"share/synth-containers/contracts/rollout-v2" = ["contracts/fixtures/rollout-v2/wire.json"]
 
 [tool.ruff]
 line-length = 100

@@ -31,7 +31,7 @@ from .http_requests import (
     to_policy_config_dict,
     to_put_policy_dict,
 )
-from .state import CompatPlatform, _seed_from_task_instance_id
+from .state import CompatPlatform
 from .reward import REWARD_STREAM_KINDS, reward_api_catalog
 from .reward_nodes import product_combiner
 from .targets import TARGETS, TargetSpec, advertised_reward_authority, advertised_reward_calculator
@@ -223,14 +223,16 @@ def create_compat_app(
                     detail=f"rollout_prepare_seed_missing:{rollout_id}",
                 )
             requested_seed = (
-                int(pin.seed)
-                if req.task_instance_id is None
-                else _seed_from_task_instance_id(req.task_instance_id)
+                int(pin.seed) if req.seed is None and req.task_instance_id is None else req.resolved_seed()
             )
             requested_task = req.task_instance_id or f"seed:{requested_seed}"
             requested_revision = req.policy_revision_id or pin.policy_revision_id
             if (
                 pin.seed != requested_seed
+                or (req.replicate_index is not None and req.replicate_index != pin.replicate_index)
+                or (req.attempt_index is not None and req.attempt_index != pin.attempt_index)
+                or (req.retry_of is not None and req.retry_of != pin.retry_of)
+                or (req.policy_version is not None and req.policy_version != pin.policy_version)
                 or pin.task_instance_id != requested_task
                 or pin.policy_revision_id != requested_revision
             ):

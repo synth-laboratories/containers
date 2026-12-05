@@ -984,8 +984,10 @@ class PoolClient:
     async def usage(self, rollout_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/rollouts/{rollout_id}/usage", optional=True)
 
-    async def events(self, rollout_id: str) -> dict[str, Any]:
-        return await self._request("GET", f"/rollouts/{rollout_id}/events", optional=True)
+    async def events(self, rollout_id: str, *, after: int = 0, limit: int = 1000) -> dict[str, Any]:
+        return await self._request(
+            "GET", f"/rollouts/{rollout_id}/events", params={"after": after, "limit": limit}, optional=True
+        )
 
     async def cancel(self, rollout_id: str) -> dict[str, Any]:
         return await self._request("POST", f"/rollouts/{rollout_id}/cancel")

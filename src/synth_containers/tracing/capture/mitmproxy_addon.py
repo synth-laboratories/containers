@@ -228,7 +228,7 @@ def _mitmproxy_response(
     body: bytes,
     headers: Mapping[str, str],
 ) -> Any:
-    from mitmproxy import http  # ty: ignore[unresolved-import]
+    from mitmproxy import http
 
     return http.Response.make(status, body, dict(headers))
 

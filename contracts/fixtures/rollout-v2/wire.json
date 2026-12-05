@@ -1,0 +1,24 @@
+{
+  "request": {
+    "rollout_id": "roll-2",
+    "replicate_index": 0,
+    "attempt_index": 1,
+    "retry_of": "roll-1",
+    "policy_version": "policy-7",
+    "seed": 0
+  },
+  "scored": {
+    "rollout_id": "roll-2",
+    "trace_correlation_id": "trace-2",
+    "status": "completed",
+    "success_status": "success",
+    "reward_info": {"outcome_reward": 0}
+  },
+  "unscored": {
+    "rollout_id": "roll-3",
+    "trace_correlation_id": "trace-3",
+    "status": "failed",
+    "success_status": "failed",
+    "reward_info": {"outcome_reward": null}
+  }
+}

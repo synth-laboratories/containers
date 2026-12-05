@@ -16,6 +16,7 @@ import pytest
 
 from synth_containers.adapters import harbor_descriptor
 from synth_containers.compat.harbor import harbor_capability_surface
+from synth_containers.http_client import HTTPContainerClient
 from synth_containers.ontology import ContainerHarnessSubtype
 from synth_containers.pools import (
     HARBOR_CONTAINER_SUBTYPE,
@@ -590,3 +591,24 @@ def test_pool_config_refuses_conflicting_or_invalid_settings_before_http(config)
                 )
 
     asyncio.run(exercise())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pooled", [False, True])
+async def test_event_clients_forward_page_and_preserve_missing_stream(pooled: bool) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert dict(request.url.params) == {"after": "17", "limit": "3"}
+        if request.url.path.endswith("/rollouts/missing/events"):
+            return httpx.Response(404)
+        assert request.url.path.endswith("/rollouts/active/events")
+        return httpx.Response(200, json={"next_sequence": 20})
+
+    async with httpx.AsyncClient(
+        base_url="https://example.test", transport=httpx.MockTransport(handler)
+    ) as http:
+        client = (
+            PoolClient(api_key="test", client=http) if pooled else HTTPContainerClient(client=http)
+        )
+        assert await client.events("active", after=17, limit=3) == {"next_sequence": 20}
+        assert await client.events("missing", after=17, limit=3) == {}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import math
 import os
@@ -13,8 +14,12 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Iterable
 
+if TYPE_CHECKING:
+    from .tracing.models.standards import RewardRecordV1
+
+from .glyph_journal import JournalProducer, SCHEMA as GLYPH_SCHEMA
 from .tracing.capture.redaction import assert_no_secrets
 from .stream_cursor import (
     StreamCursorError, StreamCursorV1, StreamWatermarkV1,
@@ -318,6 +323,13 @@ class RolloutEventLog:
     _items: list[LogEnvelope] = field(default_factory=list)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     _changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
+
+    _producer: JournalProducer = field(init=False, repr=False)
+    _journal_bytes: int = field(default=0, init=False, repr=False)
+    _legacy_journal: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._producer = JournalProducer.for_stream(self.rollout_id, self.stream_id)
 
     @property
     def high_water(self) -> int:
@@ -704,17 +716,48 @@ class RolloutEventLog:
             return f"/rollouts/{self.rollout_id}/frames/{step}.png"
         return f"/rollouts/{self.rollout_id}/frames/{step}/{name}.png"
 
+    def record_judgment(self, reward: RewardRecordV1, *, unit: str) -> None:
+        """Attach a sealed grader record without changing the rollout event cursor."""
+        with self._lock:
+            if self.journal_path is None or self._legacy_journal or not self._producer.attempt_declared:
+                return
+            if not self.closed:
+                raise ValueError("event_log_reward_before_seal")
+            if not reward.content_digest or reward.sealed().content_digest != reward.content_digest:
+                raise ValueError("event_log_reward_digest_mismatch")
+            prior = self._producer.judgments.get(reward.reward_record_id)
+            if prior == reward.content_digest:
+                return
+            if prior is not None:
+                raise ValueError("event_log_reward_identity_conflict")
+            self._commit({
+                "record": "reward_judgment", "reward_record_id": reward.reward_record_id,
+                "value": reward.value, "unit": unit, "validity": reward.validity,
+                "supersedes_id": reward.supersedes_id,
+                "reward_digest": reward.reward_digest, "content_digest": reward.content_digest,
+            })
+
     def _persist(self, row: dict[str, Any]) -> None:
         """Durably append before making a record visible to poll/SSE/WS consumers."""
         if self.journal_path is None:
             return
         self.journal_path.parent.mkdir(parents=True, exist_ok=True)
-        encoded = json.dumps(row, sort_keys=True, separators=(",", ":"), default=str)
-        with self.journal_path.open("a", encoding="utf-8") as handle:
-            handle.write(encoded)
-            handle.write("\n")
+        rows = [row] if self._legacy_journal else self._producer.events(row)
+        encoded = "".join(
+            json.dumps(item, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+            for item in rows
+        ).encode()
+        with self.journal_path.open("ab") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            if os.fstat(handle.fileno()).st_size != self._journal_bytes:
+                raise RuntimeError("event_log_writer_stale")
+            if handle.write(encoded) != len(encoded):
+                raise OSError("event_log_short_write")
             handle.flush()
             os.fsync(handle.fileno())
+            self._journal_bytes += len(encoded)
+            if not self._legacy_journal:
+                self._producer.advance(rows)
         directory = os.open(self.journal_path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory)
@@ -735,7 +778,13 @@ class RolloutEventLog:
             return log
         closed = False
         expected_sequence = 1
-        raw = journal_path.read_bytes()
+        epochs = {}
+        group: list[dict[str, Any]] = []
+        glyph_format = None
+        with journal_path.open("rb") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
+            raw = handle.read()
+        log._journal_bytes = len(raw)
         if raw and not raw.endswith(b"\n"):
             raise ValueError("event_log_incomplete_tail")
         for line_number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
@@ -747,9 +796,30 @@ class RolloutEventLog:
                 raise ValueError(f"event_log_malformed_json_line:{line_number}") from exc
             if not isinstance(row, dict):
                 raise ValueError(f"event_log_record_must_be_object:{line_number}")
+            if closed and row.get("kind") not in ("judgment", "containers:rollout"):
+                raise ValueError(f"event_log_record_after_close:{line_number}")
+            glyph_row = row.get("schema") == GLYPH_SCHEMA
+            if glyph_format is not None and glyph_format != glyph_row:
+                raise ValueError(f"event_log_mixed_journal_format:{line_number}")
+            glyph_format = glyph_row
+            if glyph_row:
+                group.append(row)
+                if row.get("kind") not in ("containers:journal", "containers:rollout"):
+                    if len(group) > 4:
+                        raise ValueError("event_log_glyph_invalid_group")
+                    continue
+                row = log._producer.recover_group(group, epochs)
+                group.clear()
+            else:
+                log._legacy_journal = True
             record = row.get("record")
+            if record == "reward_judgment" and glyph_row and closed and log._producer.latest_judgment == row.get("reward_record_id"):
+                continue
+            if closed:
+                raise ValueError(f"event_log_record_after_close:{line_number}")
             if record == "closed":
-                if row.get("high_water") != log._high_water:
+                high_water = row.get("high_water")
+                if type(high_water) is not int or high_water != log._high_water:
                     raise ValueError(f"event_log_close_high_water_mismatch:{line_number}")
                 declared_head = row.get("chain_head")
                 if declared_head is not None and declared_head != log.chain_head:
@@ -764,8 +834,6 @@ class RolloutEventLog:
                 continue
             if record != "envelope" or not isinstance(row.get("envelope"), dict):
                 raise ValueError(f"event_log_unknown_record:{line_number}")
-            if closed:
-                raise ValueError(f"event_log_record_after_close:{line_number}")
             envelope = LogEnvelope.from_dict(row["envelope"])
             if envelope.sequence is not None:
                 if envelope.sequence != expected_sequence:
@@ -774,6 +842,16 @@ class RolloutEventLog:
                 log._high_water = envelope.sequence
                 log._chain_head = chain_extend(log.chain_head, envelope.digest)
             log._items.append(envelope)
+        if group:
+            raise ValueError("event_log_glyph_incomplete_group")
+        if not log._producer.attempt_open:
+            # A fenced writer resumes an active attempt in its original incarnation.
+            # For an idle stream a new writer starts a fresh incarnation.
+            producer = JournalProducer.for_stream(rollout_id, stream_id)
+            producer.attempt_declared = log._producer.attempt_declared
+            producer.judgments = log._producer.judgments
+            producer.latest_judgment = log._producer.latest_judgment
+            log._producer = producer
         log.closed = closed
         log._recover_ack()
         return log

@@ -309,6 +309,10 @@ class CompatPlatform:
                 "task_instance_id": pin.task_instance_id,
                 "engine_generation": pin.engine_generation,
                 "policy_revision_id": pin.policy_revision_id,
+                "replicate_index": pin.replicate_index,
+                "attempt_index": pin.attempt_index,
+                "retry_of": pin.retry_of,
+                "policy_version": pin.policy_version,
                 "seed": pin.seed,
                 "environment_version": pin.environment_version,
                 "max_steps": pin.max_steps,
@@ -395,6 +399,10 @@ class CompatPlatform:
                 stream_id=stream_id,
                 engine_generation=int(raw_pin["engine_generation"]),
                 policy_revision_id=raw_pin.get("policy_revision_id"),
+                replicate_index=raw_pin.get("replicate_index"),
+                attempt_index=raw_pin.get("attempt_index"),
+                retry_of=raw_pin.get("retry_of"),
+                policy_version=raw_pin.get("policy_version"),
                 seed=raw_pin.get("seed"),
                 environment_version=raw_pin.get("environment_version"),
                 max_steps=raw_pin.get("max_steps"),
@@ -766,7 +774,7 @@ class CompatPlatform:
         self.stream_bindings[rollout_id] = (transport, retention or self.spec.retention)
         if rollout_id not in self.pins:
             task_instance_id = request.task_instance_id if request is not None else None
-            seed = _seed_from_task_instance_id(task_instance_id)
+            seed = request.resolved_seed() if request is not None else _seed_from_task_instance_id(task_instance_id)
             policy_ref = request.policy_ref if request is not None else None
             self.pins[rollout_id] = RolloutPin(
                 rollout_id=rollout_id,
@@ -797,6 +805,10 @@ class CompatPlatform:
                     if request is not None and request.policy_revision_id
                     else self.current_policy_revision_id
                 ),
+                replicate_index=request.replicate_index if request is not None else None,
+                attempt_index=request.attempt_index if request is not None else None,
+                retry_of=request.retry_of if request is not None else None,
+                policy_version=request.policy_version if request is not None else None,
                 seed=seed,
                 annotation_protocol_revision_id=(
                     request.annotation_protocol_revision_id if request is not None else None
@@ -877,7 +889,7 @@ class CompatPlatform:
         if existing_pin is not None and existing_pin.started:
             requested_harness = (request.policy_ref.harness or "").strip()
             requested_config = request.policy_ref.config
-            requested_seed = _seed_from_task_instance_id(request.task_instance_id)
+            requested_seed = request.resolved_seed()
             requested_task = request.task_instance_id or f"seed:{requested_seed}"
             requested_retention = (
                 telemetry.retention
@@ -893,6 +905,11 @@ class CompatPlatform:
                 and existing_pin.policy_ref.get("config") == requested_config
                 and existing_pin.policy_ref.get("code") == request.policy_ref.code
                 and existing_pin.policy_revision_id == request.policy_revision_id
+                and existing_pin.replicate_index == request.replicate_index
+                and existing_pin.attempt_index == request.attempt_index
+                and existing_pin.retry_of == request.retry_of
+                and existing_pin.policy_version == request.policy_version
+                and existing_pin.seed == requested_seed
                 and existing_pin.task_instance_id == requested_task
                 and existing_pin.world_ref == str(request.world_ref or self.spec.world_ref)
                 and existing_pin.evaluation_plan_ref
@@ -1071,7 +1088,7 @@ class CompatPlatform:
                     "checkpoint_id": request.resume_from_checkpoint_id,
                 }
 
-        seed_i = _seed_from_task_instance_id(request.task_instance_id)
+        seed_i = request.resolved_seed()
         task_instance_id = request.task_instance_id or f"seed:{seed_i}"
         async_mode = request.submission_mode == "async"
         pin = RolloutPin(
@@ -1085,6 +1102,10 @@ class CompatPlatform:
             stream_id=descriptor["id"],
             engine_generation=self.engine_generation,
             policy_revision_id=request.policy_revision_id,
+            replicate_index=request.replicate_index,
+            attempt_index=request.attempt_index,
+            retry_of=request.retry_of,
+            policy_version=request.policy_version,
             seed=seed_i,
             max_steps=request.max_steps,
             max_calls=request.max_calls,
@@ -1239,6 +1260,11 @@ class CompatPlatform:
             "policy_ref": pin.policy_ref,
             "evaluation_plan_ref": pin.evaluation_plan_ref,
             "task_instance_id": pin.task_instance_id,
+            "seed": pin.seed,
+            "replicate_index": pin.replicate_index,
+            "attempt_index": pin.attempt_index,
+            "retry_of": pin.retry_of,
+            "policy_version": pin.policy_version,
             "stream": descriptor,
             "usage": pin.usage,
             # A zero is a scored outcome, not an absent reward. Harbor
