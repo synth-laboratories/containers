@@ -805,7 +805,7 @@ class RolloutEventLog:
             if glyph_row:
                 group.append(row)
                 if row.get("kind") not in ("containers:journal", "containers:rollout"):
-                    if len(group) > 3:
+                    if len(group) > 4:
                         raise ValueError("event_log_glyph_invalid_group")
                     continue
                 row = log._producer.recover_group(group, epochs)

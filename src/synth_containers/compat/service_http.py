@@ -4,6 +4,8 @@ from typing import Any
 
 import httpx
 
+from .rollout_result import declares_outcome, outcome_reward, outcome_success
+
 
 class ServiceRuntimeError(RuntimeError):
     pass
@@ -114,6 +116,8 @@ def derive_service_rollout_score(
     result: dict[str, Any],
     metrics: dict[str, Any] | None = None,
 ) -> float | None:
+    if declares_outcome(result):
+        return outcome_reward(result)
     metrics_payload = dict(metrics or result.get("metrics") or {})
     reward_info = _as_dict(result.get("reward_info"))
     outcome_objectives = _as_dict(reward_info.get("outcome_objectives"))
@@ -146,7 +150,10 @@ def normalize_service_rollout_result(
 ) -> dict[str, Any]:
     metrics = dict(result.get("metrics") or {})
     score = derive_service_rollout_score(result, metrics)
-    if score is not None:
+    if declares_outcome(result):
+        metrics["outcome_reward"] = result["score"] = score
+        result["success"] = outcome_success(result)
+    elif score is not None:
         metrics.setdefault("outcome_reward", float(score))
         result["score"] = float(score)
     result["metrics"] = metrics

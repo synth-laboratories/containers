@@ -26,6 +26,7 @@ from ..ontology import OutcomeKind, RuntimeKind
 from ..resources import ResourceKind, ResourceRef
 from ..rollout_lifecycle import TERMINAL_ROLLOUT_STATES
 from ..serde import JsonObject, jsonable
+from .rollout_result import declares_outcome, outcome_reward, outcome_success
 
 ServiceResult: TypeAlias = ExecutionRecord | Mapping[str, Any]
 RolloutHandler: TypeAlias = Callable[[JsonObject], ServiceResult | Awaitable[ServiceResult]]
@@ -84,6 +85,8 @@ def _first_numeric(values: list[Any]) -> float | None:
 
 
 def _extract_reward(payload: Mapping[str, Any]) -> float | None:
+    if declares_outcome(payload):
+        return outcome_reward(payload)
     reward_info = _as_dict(payload.get("reward_info"))
     metrics = _as_dict(payload.get("metrics"))
     summary = _as_dict(payload.get("summary"))
@@ -279,7 +282,11 @@ def execution_from_service_result(
         result.get("success", status not in {"failed", "error", "cancelled", "canceled"})
     )
     summary = dict(result.get("summary") or result.get("metrics") or {})
-    summary.setdefault("outcome_reward", reward)
+    if declares_outcome(result):
+        success = outcome_success(result)
+        summary["outcome_reward"] = reward
+    else:
+        summary.setdefault("outcome_reward", reward)
     metadata = dict(result.get("metadata") or {})
     metadata.setdefault("status_detail", str(result.get("status_detail") or status))
     trace_payload = _as_dict(result.get("trace"))
@@ -311,7 +318,7 @@ def execution_from_service_result(
             reward=reward,
             passed=success,
             verifier=VerifierResult(
-                verdict="success" if success else "failed",
+                verdict=str(result.get("success_status") or ("success" if success else "failed")),
                 score=reward,
                 passed=success,
             ),

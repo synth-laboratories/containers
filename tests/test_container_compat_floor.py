@@ -172,7 +172,11 @@ def test_reference_app_persists_trace_stream_schema_before_publish(tmp_path: Pat
     journal = next((tmp_path / "event_logs").glob("*.jsonl"))
     persisted = [json.loads(line) for line in journal.read_text().splitlines()]
     assert len(persisted) >= len(events)
-    assert persisted[-1]["record"] == "closed"
+    assert all(row["schema"] == "synth.trace-stream-event.v2" for row in persisted)
+    assert persisted[-1]["body"]["record"] == "closed"
+    assert [row["kind"] for row in persisted if ":" not in row["kind"]] == [
+        "run", "request", "attempt", "finish"
+    ]
 
 
 def test_reference_app_concurrent_retry_is_keyed_by_requested_rollout_id(

@@ -59,7 +59,11 @@ class JournalProducer:
         request = uuid5(self.run_id, "request")
         attempt = uuid5(self.run_id, "attempt")
         events: list[dict[str, Any]] = []
-        if kind == "trace.opened" and not self.attempt_declared:
+        state = payload.get("status") or payload.get("state")
+        observed = kind in ("trace.opened", "eval.run.terminal") or (
+            kind == "snapshot" and state == "running"
+        )
+        if observed and not self.attempt_declared:
             events = [
                 self._event(self.seq, "run", self.run_id, {"workload": "containers"}),
                 self._event(self.seq + 1, "request", request, {"operation": "expand"}),
@@ -102,16 +106,20 @@ class JournalProducer:
             events.append(
                 self._event(self.seq, "judgment", uuid5(self.run_id, "reward/" + reward_id), body)
             )
-        elif kind == "status" and self.attempt_open:
-            terminal = {"completed": "completed", "failed": "error", "cancelled": "cancelled"}
-            termination = (
-                terminal.get(payload.get("status"))
-                if isinstance(payload.get("status"), str)
-                else None
-            )
+        if kind in ("status", "eval.run.terminal") and (self.attempt_open or events):
+            terminal = {
+                "completed": "completed",
+                "failed": "error",
+                "cancelled": "cancelled",
+                "terminated": "cancelled",
+                "stopped": "cancelled",
+            }
+            termination = terminal.get(state) if isinstance(state, str) else None
             if termination:
                 events.append(
-                    self._event(self.seq, "finish", attempt, {"termination": termination})
+                    self._event(
+                        self.seq + len(events), "finish", attempt, {"termination": termination}
+                    )
                 )
         journal_kind = "containers:rollout" if events else "containers:journal"
         events.append(self._event(self.seq + len(events), journal_kind, self.run_id, record))
