@@ -173,9 +173,14 @@ def materialize_harbor_trace_bundle(
                 "evaluated_execution_status": status,
                 "reward": {**definition, "value": value,
                     "provenance": "Compatibility runtime terminal reward aggregation"},
-            }, source_name="terminal-reward.json")
+            }, source_name="terminal-reward.json", produced_at=log.closed_at)
             if not attachment["validation_valid"]:
                 raise ValueError("typed terminal reward failed validation")
+            from ..tracing.validation.rehydrate import evidence_bundle_from_payload
+            evidence = evidence_bundle_from_payload(bundle.read_evidence(attachment["evidence_bundle_digest"]))
+            units = {item.content_digest: item.units for item in evidence.reward_definitions}
+            for reward in evidence.reward_records:
+                log.record_judgment(reward, unit=units[reward.reward_digest])
             manifest_digest = str(bundle.read_manifest()["content_digest"])
         else:
             manifest_digest = manifest.content_digest
