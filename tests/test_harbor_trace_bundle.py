@@ -284,3 +284,19 @@ def test_declared_terminal_reward_has_stable_typed_semantics_and_missing_stays_m
             assert inspected.evidence.reward_definitions[0].units=="craftax_reward"
             digests.append(reward.reward_digest)
     assert digests[0]==digests[1], "reward values and run IDs must not change the definition"
+
+
+def test_harbor_capture_compares_closed_work_with_declarations():
+    from synth_containers.platform.trace_bundle import _capture_completeness
+
+    source = {"declared_record_count": 2, "high_water": 2, "closed": True}
+    events = [{"kind": "span.agent.opened"}, {"kind": "span.agent.closed"}]
+    assert _capture_completeness(source, events).capture_status == "complete"
+    incomplete = _capture_completeness(source, events[:1])
+    assert incomplete.capture_status == "partial"
+    assert incomplete.expected_record_count == 2 and incomplete.captured_record_count == 1
+    assert incomplete.agent_events == "partial"
+    assert _capture_completeness(source, list(reversed(events))).capture_status == "partial"
+    live = _capture_completeness(dict(source, closed=False, declared_record_count=None), events)
+    assert live.expected_record_count is None
+    assert not live.terminal_event_observed

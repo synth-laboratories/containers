@@ -256,6 +256,8 @@ def _source_payload(
         "target_id": spec.target_id,
         "status": status,
         "high_water": log.high_water,
+        "closed": log.closed,
+        "declared_record_count": seal.get("high_water", log.high_water if log.closed else None),
         "lite_seal_digest": seal.get("content_digest"),
         "pin": _json_value(pin),
         "events": events,
@@ -464,6 +466,49 @@ def _png_dimensions(body: bytes, *, sequence: int) -> tuple[int, int]:
     return width, height
 
 
+def _capture_completeness(source: dict[str, Any], events: list[dict[str, Any]]) -> TraceCompletenessV5:
+    expected = source["declared_record_count"]
+    if expected is not None and (type(expected) is not int or expected < 0):
+        raise ValueError("harbor_trace_invalid_declared_record_count")
+    pending = {"trial": 0, "agent": 0, "verifier": 0}
+    starts = {"trial.planned": "trial", "span.agent.opened": "agent", "span.verifier.opened": "verifier"}
+    ends = {"trial.launched": "trial", "span.agent.closed": "agent", "span.verifier.closed": "verifier"}
+    reasons = []
+    for event in events:
+        kind = event["kind"]
+        if kind in starts:
+            pending[starts[kind]] += 1
+        elif kind in ends:
+            unit = ends[kind]
+            if pending[unit]:
+                pending[unit] -= 1
+            else:
+                reasons.append(f"{kind} without a preceding {unit} declaration")
+    reasons.extend(f"{count} unfinished {unit} declaration(s)" for unit, count in pending.items() if count)
+    closed = source["closed"]
+    if not closed:
+        reasons.append("The journal has no closing record.")
+    if expected is None:
+        reasons.append("The producer did not declare a final record count.")
+    elif expected != len(events):
+        reasons.append(f"The producer declared {expected} records and the capture contains {len(events)}.")
+    complete = not reasons
+    return TraceCompletenessV5(
+        capture_status=CaptureStatus.COMPLETE if complete else CaptureStatus.PARTIAL,
+        terminal_event_observed=closed,
+        expected_record_count=expected,
+        captured_record_count=len(events),
+        high_water_ordinal=source["high_water"],
+        model_calls=CoverageState.PARTIAL,
+        agent_events=CoverageState.COMPLETE if complete else CoverageState.PARTIAL,
+        environment_events=CoverageState.PARTIAL,
+        tool_events=CoverageState.PARTIAL,
+        raw_provider=CoverageState.UNAVAILABLE,
+        usage=CoverageState.NOT_CAPTURED,
+        reasons=tuple(dict.fromkeys(reasons)),
+    )
+
+
 def _document_from_source(
     *,
     source: dict[str, Any],
@@ -504,9 +549,10 @@ def _document_from_source(
     provider = _first_string(policy_ref, "provider", "provider_id")
     started_at = str(events_source[0]["occurred_at"]) if events_source else "1970-01-01T00:00:00Z"
     ended_at = str(events_source[-1]["occurred_at"]) if events_source else started_at
+    completeness = _capture_completeness(source, events_source)
     coverage = SessionCoverageV5(
         model_calls=CoverageState.PARTIAL,
-        agent_events=CoverageState.COMPLETE,
+        agent_events=completeness.agent_events,
         environment_events=CoverageState.PARTIAL,
         tool_events=CoverageState.PARTIAL,
         usage=CoverageState.NOT_CAPTURED,
@@ -667,22 +713,7 @@ def _document_from_source(
                 "redaction": redaction,
             },
         ),
-        completeness=TraceCompletenessV5(
-            capture_status=CaptureStatus.COMPLETE,
-            terminal_event_observed=bool(events),
-            model_calls=CoverageState.PARTIAL,
-            raw_provider=CoverageState.UNAVAILABLE,
-            agent_events=CoverageState.COMPLETE,
-            environment_events=CoverageState.PARTIAL,
-            tool_events=CoverageState.PARTIAL,
-            usage=CoverageState.NOT_CAPTURED,
-            expected_record_count=len(events),
-            captured_record_count=len(events),
-            high_water_ordinal=int(source.get("high_water") or len(events)),
-            reasons=(
-                "Every retained Harbor application event is represented; native environment PNGs are embedded when declared, while raw provider transport and token-level usage were unavailable.",
-            ),
-        ),
+        completeness=completeness,
         actors=actors,
         sessions=sessions,
         events=events,
