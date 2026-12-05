@@ -27,7 +27,7 @@ class JournalProducer:
         run = uuid5(NAMESPACE_URL, "synth-containers/rollout/" + rollout_id)
         return cls(run, uuid5(run, "journal/" + stream_id))
 
-    def _event(
+    def _event_fields(
         self,
         seq: int,
         kind: str,
@@ -35,7 +35,6 @@ class JournalProducer:
         body: dict[str, Any],
     ) -> dict[str, Any]:
         return {
-            "schema": SCHEMA,
             "run_id": str(self.run_id),
             "producer_id": str(self.producer_id),
             "epoch": str(self.epoch),
@@ -43,12 +42,10 @@ class JournalProducer:
             "event_id": str(uuid5(self.epoch, str(seq))),
             "subject": str(subject),
             "kind": kind,
-            "cause": None,
-            "delivery": "authoritative",
             "body": body,
         }
 
-    def events(self, record: dict[str, Any]) -> list[dict[str, Any]]:
+    def event_fields(self, record: dict[str, Any]) -> list[dict[str, Any]]:
         envelope = record.get("envelope") or {}
         if not isinstance(envelope, dict):
             raise ValueError("event_log_glyph_source_envelope_invalid")
@@ -76,9 +73,9 @@ class JournalProducer:
         )
         if observed and not self.attempt_declared:
             events = [
-                self._event(self.seq, "run", self.run_id, run_body),
-                self._event(self.seq + 1, "request", request, {"operation": "expand"}),
-                self._event(self.seq + 2, "attempt", attempt, {"request": str(request)}),
+                self._event_fields(self.seq, "run", self.run_id, run_body),
+                self._event_fields(self.seq + 1, "request", request, {"operation": "expand"}),
+                self._event_fields(self.seq + 2, "attempt", attempt, {"request": str(request)}),
             ]
         elif record.get("record") == "reward_judgment":
             reward_id = record.get("reward_record_id")
@@ -115,7 +112,7 @@ class JournalProducer:
             if predecessor is not None:
                 body["supersedes"] = str(uuid5(self.run_id, "reward/" + predecessor))
             events.append(
-                self._event(self.seq, "judgment", uuid5(self.run_id, "reward/" + reward_id), body)
+                self._event_fields(self.seq, "judgment", uuid5(self.run_id, "reward/" + reward_id), body)
             )
         if kind in ("status", "eval.run.terminal") and (self.attempt_open or events):
             terminal = {
@@ -128,12 +125,12 @@ class JournalProducer:
             termination = terminal.get(state) if isinstance(state, str) else None
             if termination:
                 events.append(
-                    self._event(
+                    self._event_fields(
                         self.seq + len(events), "finish", attempt, {"termination": termination}
                     )
                 )
         journal_kind = "containers:rollout" if events else "containers:journal"
-        events.append(self._event(self.seq + len(events), journal_kind, self.run_id, record))
+        events.append(self._event_fields(self.seq + len(events), journal_kind, self.run_id, record))
         return events
 
     def advance(self, events: list[dict[str, Any]]) -> None:
@@ -166,10 +163,13 @@ class JournalProducer:
         self.epoch = epoch
         self.seq = epochs.get(epoch, 0)
         if len(rows) == 1 and rows[0].get("kind") == "containers:journal":
-            expected = [self._event(self.seq, "containers:journal", self.run_id, record)]
+            expected = [self._event_fields(self.seq, "containers:journal", self.run_id, record)]
         else:
-            expected = self.events(record)
-        if rows != expected:
+            expected = self.event_fields(record)
+        # Recovery verifies the stored envelope without applying new-write policy
+        # to old rows (including the early Harbor backend descriptor).
+        stored_fields = {"schema": SCHEMA, "cause": None, "delivery": "authoritative"}
+        if rows != [fields | stored_fields for fields in expected]:
             raise ValueError("event_log_glyph_identity_mismatch")
         self.advance(rows)
         epochs[epoch] = self.seq

@@ -500,3 +500,26 @@ def test_legacy_open_journal_retains_its_format_after_recovery(tmp_path: Path) -
     log.mark_closed()
     assert all("record" in json.loads(line) for line in journal.read_text().splitlines())
     assert RolloutEventLog.recover(**args).high_water == 2
+
+
+def test_glyph_preflight_precedes_every_row_in_the_group(tmp_path: Path) -> None:
+    from synth_glyph import encode_event
+    from synth_glyph.privacy import PrivacyError
+
+    journal = tmp_path / "journal"
+    args = dict(rollout_id="group", stream_id="stream:group", journal_path=journal)
+    log = RolloutEventLog(**args)
+    with pytest.raises(PrivacyError):
+        log.append("trace.opened", {"environment": {"example": "redacted"}})
+    assert log.high_water == 0
+    assert not journal.exists()
+
+    log.append("trace.opened", {"rollout_id": "group"})
+    lines = journal.read_bytes().splitlines(keepends=True)
+    assert len(lines) == 4
+    for line in lines:
+        fields = json.loads(line)
+        assert fields.pop("schema") == "synth.trace-stream-event.v2"
+        assert encode_event(**fields) == line
+    reopened = RolloutEventLog.recover(**args)
+    assert reopened.high_water == log.high_water == 1

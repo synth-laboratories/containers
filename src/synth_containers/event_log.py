@@ -16,6 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Iterable
 
+from synth_glyph import encode_event
+from synth_glyph.privacy import PrivacyError
+
 if TYPE_CHECKING:
     from .tracing.models.standards import RewardRecordV1
 
@@ -373,6 +376,9 @@ class RolloutEventLog:
         assert_no_secrets(row, where=f"rollout_event_log:{self.rollout_id}")
         try:
             self._persist(row)
+        except PrivacyError:
+            # Glyph checks the entire prepared group before the first write.
+            raise
         except BaseException:
             # The append may have reached disk despite a failed fsync. Reusing its
             # sequence on retry would corrupt history. Recover into a new owner.
@@ -742,11 +748,11 @@ class RolloutEventLog:
         if self.journal_path is None:
             return
         self.journal_path.parent.mkdir(parents=True, exist_ok=True)
-        rows = [row] if self._legacy_journal else self._producer.events(row)
-        encoded = "".join(
-            json.dumps(item, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
-            for item in rows
-        ).encode()
+        rows = [] if self._legacy_journal else self._producer.event_fields(row)
+        if self._legacy_journal:
+            encoded = (json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+        else:
+            encoded = b"".join(encode_event(**fields) for fields in rows)
         with self.journal_path.open("ab") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             if os.fstat(handle.fileno()).st_size != self._journal_bytes:

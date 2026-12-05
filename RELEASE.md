@@ -4,6 +4,17 @@ Release this package from the root of this standalone repository. It is
 versioned and published independently of other Synth packages. Tested pairing:
 `synth-optimizers==0.2.22` pins `synth-containers==0.4.3`.
 
+## Staging the Glyph dependency
+
+The 0.5.0 candidate accepts `synth-glyph>=0.0.1,<0.1`. For locked development and
+qualification before the public Glyph release, copy the three platform wheels
+and sdist from the reviewed Glyph `28c5d5bec83bd0502e613bc468bb370b293405c5` release
+directory into `.local/glyph-wheelhouse/` in the Containers checkout. The
+platform wheel names and SHA-256 values are pinned in `uv.lock`. Run
+`uv lock --check` and `uv sync --locked --no-build --no-install-project` from that checkout. A
+standalone wheel install can use `--find-links` pointing at the same staged
+release directory. The wheel declares an ordinary version requirement.
+
 ## Build
 
 Run from the repository root:
