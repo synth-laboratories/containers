@@ -1,0 +1,51 @@
+name: Publish qualified Containers distributions
+on:
+  workflow_dispatch:
+    inputs:
+      manifest_sha256:
+        description: SHA-256 of the reviewed v0.5.0 publish manifest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: synth-containers-pypi
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'synth-laboratories/containers' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    environment: pypi-release
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify reviewed manifest selection
+        env:
+          EXPECTED: ${{ inputs.manifest_sha256 }}
+        run: |
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(sha256sum docs/release/v0.5.0-publish.json | cut -d' ' -f1)" == "$EXPECTED" ]]
+      - name: Fetch the two qualified release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir publish-dist
+          gh release download v0.5.0 --repo synth-laboratories/containers --dir publish-dist \
+            --pattern synth_containers-0.5.0-py3-none-any.whl --pattern synth_containers-0.5.0.tar.gz
+          python3 scripts/verify_pypi_release.py publish-dist --tag --registry before
+      - name: Publish with PyPI trusted publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: publish-dist/
+          attestations: true
+          skip-existing: true
+      - name: Verify published registry digests
+        run: python3 scripts/verify_pypi_release.py publish-dist --tag --registry after
