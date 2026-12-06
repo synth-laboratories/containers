@@ -1,0 +1,31 @@
+{
+  "project": "synth-containers",
+  "version": "0.5.0",
+  "source_commit": "ce84f6bdd6daa0cbfff758177ac1da40a9ca77cd",
+  "source_tree": "0d3cb197e0bb091ce04fd29fd6bfa5cc82368332",
+  "files": {
+    "synth_containers-0.5.0-py3-none-any.whl": "cedd1574c195cda37daa3cb20f9d9d2ee5c9af45c42a7706a9d5a80ae22cb8b5",
+    "synth_containers-0.5.0.tar.gz": "68edd8eb5ab4c7fc55775dd4db4778b05ad9581e764303b4c41b0b3b34b168a9"
+  },
+  "prerequisites": [
+    {
+      "project": "synth-glyph",
+      "version": "0.0.1",
+      "files": {
+        "synth_glyph-0.0.1-py3-none-macosx_11_0_arm64.whl": "c4b869fe028c92abe5af8ad91e8c6d12fa9e348d1d15058bad468deb54a8dc54",
+        "synth_glyph-0.0.1-py3-none-manylinux_2_28_aarch64.whl": "1dc2e76c4cec8943b48bc3ef72484bfaeaca6a78779ae4e5acbdffe3c5a3e613",
+        "synth_glyph-0.0.1-py3-none-manylinux_2_28_x86_64.whl": "9494788d7ca44a05bd60060dad0acca26a943ff193e218ab687fe5674accd4a2",
+        "synth_glyph-0.0.1.tar.gz": "7d76dc88e96549c1a10b234dfec851307bbb192b2ff66e3b725dc12e5a99fa69"
+      }
+    },
+    {
+      "project": "synth-hillclimb",
+      "version": "0.2.0",
+      "files": {
+        "synth_hillclimb-0.2.0-py3-none-macosx_11_0_arm64.whl": "b4e293a1cdd485689fb3375c08b29af2ba60b46fb2c4c398354e472e3bfc802a",
+        "synth_hillclimb-0.2.0-py3-none-manylinux_2_28_aarch64.whl": "dbc4c7fbf2f0033588c4763580f7dd93ac0b3c71ef88e670ffd49fac8d810788",
+        "synth_hillclimb-0.2.0-py3-none-manylinux_2_28_x86_64.whl": "396fb02551a25606b9713270c87486aaa8919230f12aa767ba60e6b169237d3c"
+      }
+    }
+  ]
+}

@@ -54,41 +54,54 @@ part of the release flow; see `docs/internal/local-dev-build.md`.
 - Include the PyPI version in one bullet when a package was published.
 - Keep unreleased or blocked work explicit and short.
 
-## Published 0.4.4 and local publishing credentials
+## Publish the qualified 0.5.0 bytes
 
-`0.4.4` is published from the qualified source tagged `v0.4.4`. Its PyPI
-wheel SHA-256 is
-`fb226fa105f057078217d9058bdee622ee08e6792c199c9cba47364d7742c909`.
-The previous `0.4.3` remains immutable and is still the dependency of public
-Optimizers `0.2.22`.
-
-A project-scoped upload token is stored locally in ignored `.env.pypi`
-with mode `0600`, using `UV_PUBLISH_TOKEN`. Load it explicitly for an authorized
-future release; never print or commit it. Keychain is not part of this flow:
+The public distribution is `synth-containers`. Use the frozen wheel and sdist
+from the release coordinator. The checked manifest pins the source Git commit
+and tree, both distribution digests and the required upstream artifacts. Stage
+only those two distribution files in a fresh directory. Run from a full checkout
+that contains the release source:
 
 ```sh
-set -a
-. ./.env.pypi
-set +a
-uv publish --keyring-provider disabled dist/*
+python3 scripts/verify_pypi_release.py "$release_assets"
+shasum -a 256 docs/release/v0.5.0-publish.json
+python3 scripts/verify_pypi_release.py "$release_assets" --registry before
 ```
 
-## Publish
+The offline check validates the local bytes. The registry check also requires
+the qualified Glyph and Hillclimb distributions on PyPI and checks any existing
+Containers files for an identical digest. The release coordinator records the
+independent review on SYN-6294. The GitHub organization administrator must
+enable Actions for PyPI publication in `synth-laboratories/containers`.
+Carry the manual-only workflow to the default branch (`main`) for dispatch
+discovery and to the approved publishing ref (`dev`) with the same reviewed
+manifest and verifier. The `pypi-release` environment permits `dev` and
+requires review by `JoshuaPurtell`.
 
-After confirming the version and inspecting the generated artifacts:
+After those gates, tag the exact source commit from the manifest `v0.5.0` and
+attach the two verified original distributions to the matching GitHub release.
+Dispatch `publish-pypi.yml` on `dev` with the reviewed manifest SHA-256.
+The job checks the release tag, artifacts and registry before upload, publishes
+with OIDC attestations, and compares both registry digests after upload.
+Rerunning the same selection supports a partial upload.
 
-```bash
-uv publish dist/*
-```
+PyPI provenance for 0.4.3 records GitHub owner `synth-laboratories`,
+repository `containers`, workflow `publish-pypi.yml` and environment
+`pypi-release`. If that historical trust entry was removed, the PyPI project
+owner must restore those coordinates in the existing project's Publishing
+settings. [Manage trusted publishers](https://pypi.org/manage/project/synth-containers/settings/publishing/).
 
+## Earlier releases
+
+A project-scoped upload token was used for local publication of earlier versions.
+The original credential location is the ignored `.env.pypi` in the release checkout
+(mode `0600`, variable `UV_PUBLISH_TOKEN`). The 0.5.0 workflow uses GitHub OIDC.
+The published 0.4.4 wheel had SHA-256
+`fb226fa105f057078217d9058bdee622ee08e6792c199c9cba47364d7742c909`.
 The `0.4.6` candidate adds typed eval trace views and static export inventories.
 The `v0.4.5` tag was created before complete qualification; that version remains
 unpublished and is superseded without moving the tag. The optional external
 evals catalog integration requires `SYNTH_EVALS_IMAGE_CATALOG`; unit
 catalog fixtures always run.
 
-This repository no longer carries a GitHub Actions publish workflow; publish
-only artifacts built from a tree that passed every gate above. Never create a
-public version tag before all release gates pass. Published versions are
-immutable: `0.4.4` (tag `v0.4.4`) is the current published release.
-`synth-optimizers==0.2.22` still pins `0.4.3`; earlier packages remain unchanged.
+Published versions are immutable. Check the registry for the current version.
