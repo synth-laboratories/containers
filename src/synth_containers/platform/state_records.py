@@ -147,6 +147,7 @@ class RolloutPin:
     attempt_index: int | None = None
     retry_of: str | None = None
     policy_version: str | None = None
+    trace_correlation_id: str | None = None
     # Observe-only live annotation protocol bound to this rollout, if any.
     annotation_protocol_revision_id: str | None = None
 

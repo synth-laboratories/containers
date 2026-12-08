@@ -75,6 +75,7 @@ class CreateRolloutRequest:
     retry_of: str | None = None
     policy_version: str | None = None
     seed: int | None = None
+    trace_correlation_id: str | None = None
     # Live annotation protocol pin. None means no observer runs for this rollout.
     annotation_protocol_revision_id: Optional[str] = None
 
@@ -174,6 +175,13 @@ def parse_create_rollout(
             rollout_id = validate_rollout_id(rollout_id)
         except ValueError as exc:
             raise RequestParseError(f"{operation}: {exc}") from exc
+    trace_correlation_id = _optional_str(raw, "trace_correlation_id", operation=operation)
+    if trace_correlation_id == "":
+        trace_correlation_id = None
+    elif trace_correlation_id is not None:
+        trace_correlation_id = trace_correlation_id.strip()
+        if not trace_correlation_id:
+            raise RequestParseError(f"{operation}: trace_correlation_id must not be blank")
     max_steps = _optional_int(raw, "max_steps", operation=operation)
     max_calls = _optional_int(raw, "max_calls", operation=operation)
     for name, value in (("max_steps", max_steps), ("max_calls", max_calls)):
@@ -191,6 +199,7 @@ def parse_create_rollout(
         policy_version=_optional_str(raw, "policy_version", operation=operation),
         seed=_optional_int(raw, "seed", operation=operation),
         rollout_id=rollout_id,
+        trace_correlation_id=trace_correlation_id,
         telemetry=telemetry,
         policy_ref=policy_ref,
         recipe=recipe,
@@ -226,6 +235,7 @@ def to_platform_dict(req: CreateRolloutRequest) -> dict[str, Any]:
     """Explicit dump of a parsed create-rollout request. Prefer the dataclass."""
     return {
         "rollout_id": req.rollout_id,
+        "trace_correlation_id": req.trace_correlation_id,
         "telemetry": {
             "enabled": req.telemetry.enabled,
             "transport": req.telemetry.transport,

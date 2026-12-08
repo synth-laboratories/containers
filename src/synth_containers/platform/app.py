@@ -233,6 +233,10 @@ def create_compat_app(
                 or (req.attempt_index is not None and req.attempt_index != pin.attempt_index)
                 or (req.retry_of is not None and req.retry_of != pin.retry_of)
                 or (req.policy_version is not None and req.policy_version != pin.policy_version)
+                or (
+                    req.trace_correlation_id is not None
+                    and req.trace_correlation_id != pin.trace_correlation_id
+                )
                 or pin.task_instance_id != requested_task
                 or pin.policy_revision_id != requested_revision
             ):
