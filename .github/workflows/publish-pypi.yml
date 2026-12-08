@@ -2,8 +2,12 @@ name: Publish qualified Containers distributions
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Release version to publish (e.g. 0.5.1)
+        required: true
+        type: string
       manifest_sha256:
-        description: SHA-256 of the reviewed v0.5.0 publish manifest
+        description: SHA-256 of the reviewed docs/release/v<version>-publish.json manifest
         required: true
         type: string
 
@@ -29,18 +33,30 @@ jobs:
           fetch-depth: 0
       - name: Verify reviewed manifest selection
         env:
+          VERSION: ${{ inputs.version }}
           EXPECTED: ${{ inputs.manifest_sha256 }}
         run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]
           [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
-          [[ "$(sha256sum docs/release/v0.5.0-publish.json | cut -d' ' -f1)" == "$EXPECTED" ]]
+          manifest="docs/release/v${VERSION}-publish.json"
+          [[ -f "$manifest" ]]
+          [[ "$(sha256sum "$manifest" | cut -d' ' -f1)" == "$EXPECTED" ]]
       - name: Fetch the two qualified release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]
           mkdir publish-dist
-          gh release download v0.5.0 --repo synth-laboratories/containers --dir publish-dist \
-            --pattern synth_containers-0.5.0-py3-none-any.whl --pattern synth_containers-0.5.0.tar.gz
-          python3 scripts/verify_pypi_release.py publish-dist --tag --registry before
+          gh release download "v${VERSION}" --repo synth-laboratories/containers --dir publish-dist \
+            --pattern "synth_containers-${VERSION}-py3-none-any.whl" \
+            --pattern "synth_containers-${VERSION}.tar.gz"
+          python3 scripts/verify_pypi_release.py publish-dist \
+            --manifest "docs/release/v${VERSION}-publish.json" \
+            --version "$VERSION" \
+            --tag --registry before
       - name: Publish with PyPI trusted publishing
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
@@ -48,4 +64,12 @@ jobs:
           attestations: true
           skip-existing: true
       - name: Verify published registry digests
-        run: python3 scripts/verify_pypi_release.py publish-dist --tag --registry after
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]
+          python3 scripts/verify_pypi_release.py publish-dist \
+            --manifest "docs/release/v${VERSION}-publish.json" \
+            --version "$VERSION" \
+            --tag --registry after
