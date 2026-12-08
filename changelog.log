@@ -1,5 +1,11 @@
 # synth-containers changelog
 
+## 2026-12-08 — 0.5.1 preparation (unreleased)
+
+* Include required `trace_correlation_id`, fail-closed `success_status`, and `reward_info.outcome_reward` in `synth-containers serve` (`CompatPlatform`) responses; omit null `usage`, `trace`, and `seed` until present (`SYN-6603`).
+* Parameterize `.github/workflows/publish-pypi.yml` with validated `version` and `manifest_sha256` inputs and harden `scripts/verify_pypi_release.py` with `--manifest`/`--version`, `User-Agent`/`Cache-Control: no-cache`, and CDN propagation retries on `--registry after` while failing immediately on digest or identity mismatches.
+* Verified zero `Sandbox.open` / `modal.Sandbox` calls in `containers` `origin/dev` (Pressure `8c2331e2` originated in the standalone `SYN-6294` proof script, already switched to `Sandbox.filesystem.copy_from_local`).
+
 ## 2026-12-05 — 0.5.0 release candidate
 
 * Add contract v2, native Glyph rollout journals and verified Harbor 0.26 Docker trial import.

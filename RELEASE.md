@@ -54,35 +54,36 @@ part of the release flow; see `docs/internal/local-dev-build.md`.
 - Include the PyPI version in one bullet when a package was published.
 - Keep unreleased or blocked work explicit and short.
 
-## Publish the qualified 0.5.0 bytes
+## Publish qualified release bytes
 
 The public distribution is `synth-containers`. Use the frozen wheel and sdist
-from the release coordinator. The checked manifest pins the source Git commit
-and tree, both distribution digests and the required upstream artifacts. Stage
-only those two distribution files in a fresh directory. Run from a full checkout
-that contains the release source:
+from the release coordinator. The checked manifest (`docs/release/v<version>-publish.json`)
+pins the source Git commit and tree, both distribution digests and the required upstream
+artifacts. Stage only those two distribution files in a fresh directory. Run from a full
+checkout that contains the release source:
 
 ```sh
-python3 scripts/verify_pypi_release.py "$release_assets"
-shasum -a 256 docs/release/v0.5.0-publish.json
-python3 scripts/verify_pypi_release.py "$release_assets" --registry before
+python3 scripts/verify_pypi_release.py "$release_assets" --manifest "docs/release/v${version}-publish.json" --version "$version"
+shasum -a 256 "docs/release/v${version}-publish.json"
+python3 scripts/verify_pypi_release.py "$release_assets" --manifest "docs/release/v${version}-publish.json" --version "$version" --registry before
 ```
 
 The offline check validates the local bytes. The registry check also requires
 the qualified Glyph and Hillclimb distributions on PyPI and checks any existing
 Containers files for an identical digest. The release coordinator records the
-independent review on SYN-6294. The GitHub organization administrator must
+independent review before tagging. The GitHub organization administrator must
 enable Actions for PyPI publication in `synth-laboratories/containers`.
-Carry the manual-only workflow to the default branch (`main`) for dispatch
-discovery and to the approved publishing ref (`dev`) with the same reviewed
-manifest and verifier. The `pypi-release` environment permits `dev` and
-requires review by `JoshuaPurtell`.
+Carry the manual-only workflow file to the default branch (`main`) for dispatch
+discovery (do **not** merge `dev` into `main` due to curated branch exclusions)
+and to the approved publishing ref (`dev`) with the reviewed manifest and verifier.
+The `pypi-release` environment permits `dev` and requires review by `JoshuaPurtell`.
 
-After those gates, tag the exact source commit from the manifest `v0.5.0` and
+After those gates, tag the exact source commit from the manifest `v<version>` and
 attach the two verified original distributions to the matching GitHub release.
-Dispatch `publish-pypi.yml` on `dev` with the reviewed manifest SHA-256.
+Dispatch `publish-pypi.yml` on `dev` with `version` and `manifest_sha256`.
 The job checks the release tag, artifacts and registry before upload, publishes
-with OIDC attestations, and compares both registry digests after upload.
+with OIDC attestations, and compares both registry digests after upload (retrying
+Fastly CDN 404/5xx/partial listings while failing immediately on any digest mismatch).
 Rerunning the same selection supports a partial upload.
 
 PyPI provenance for 0.4.3 records GitHub owner `synth-laboratories`,

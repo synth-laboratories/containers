@@ -27,6 +27,7 @@ from ..metadata import (
     runtime_provenance_from_environment,
 )
 from ..live_annotation.service import LiveAnnotationService, annotation_channel
+from ..wire import RolloutState, lifecycle_projection
 from .affordances import bind_recipe
 from .journal_retention import journal_retention, retention_ttl_seconds
 from .journal_pages import journal_events_payload
@@ -68,6 +69,33 @@ from .state_records import (
 )
 
 
+_COMPAT_SUCCESS_STATUS: dict[str, str] = {
+    "prepared": lifecycle_projection(RolloutState.QUEUED)["success_status"],
+    "queued": lifecycle_projection(RolloutState.QUEUED)["success_status"],
+    "pending": lifecycle_projection(RolloutState.QUEUED)["success_status"],
+    "running": lifecycle_projection(RolloutState.RUNNING)["success_status"],
+    "in_progress": lifecycle_projection(RolloutState.RUNNING)["success_status"],
+    "cancelling": lifecycle_projection(RolloutState.RUNNING)["success_status"],
+    "paused": lifecycle_projection(RolloutState.PAUSED)["success_status"],
+    "completed": lifecycle_projection(RolloutState.COMPLETED)["success_status"],
+    "failed": lifecycle_projection(RolloutState.FAILED)["success_status"],
+    "error": lifecycle_projection(RolloutState.FAILED)["success_status"],
+    "truncated": lifecycle_projection(RolloutState.FAILED)["success_status"],
+    "game_over": lifecycle_projection(RolloutState.FAILED)["success_status"],
+    "cancelled": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
+    "canceled": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
+    "terminated": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
+    "stopped": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
+    "in_doubt": "unknown",
+}
+
+
+def _success_status_for_rollout_status(status: str) -> str:
+    """Map compat rollout status to rollout-v2 success_status; fail closed on unknown."""
+    normalized = str(status or "").strip().lower()
+    return _COMPAT_SUCCESS_STATUS.get(normalized, "unknown")
+
+
 class CompatPlatform:
     def __init__(
         self,
@@ -93,6 +121,7 @@ class CompatPlatform:
         self.logs: dict[str, RolloutEventLog] = {}
         self.stream_bindings: dict[str, tuple[str, str]] = {}
         self.pins: dict[str, RolloutPin] = {}
+        self._prepared_trace_ids: dict[str, str] = {}
         self.materialized_task_instances: dict[str, dict[str, Any]] = (
             load_materialized_task_instances(self.storage_root)
         )
@@ -288,6 +317,7 @@ class CompatPlatform:
                 "attempt_index": pin.attempt_index,
                 "retry_of": pin.retry_of,
                 "policy_version": pin.policy_version,
+                "trace_correlation_id": pin.trace_correlation_id,
                 "seed": pin.seed,
                 "environment_version": pin.environment_version,
                 "max_steps": pin.max_steps,
@@ -378,6 +408,7 @@ class CompatPlatform:
                 attempt_index=raw_pin.get("attempt_index"),
                 retry_of=raw_pin.get("retry_of"),
                 policy_version=raw_pin.get("policy_version"),
+                trace_correlation_id=raw_pin.get("trace_correlation_id") or rollout_id,
                 seed=raw_pin.get("seed"),
                 environment_version=raw_pin.get("environment_version"),
                 max_steps=raw_pin.get("max_steps"),
@@ -751,6 +782,11 @@ class CompatPlatform:
             task_instance_id = request.task_instance_id if request is not None else None
             seed = request.resolved_seed() if request is not None else _seed_from_task_instance_id(task_instance_id)
             policy_ref = request.policy_ref if request is not None else None
+            prepared_trace_id = (
+                request.trace_correlation_id if request is not None else None
+            )
+            if prepared_trace_id is not None:
+                self._prepared_trace_ids[rollout_id] = prepared_trace_id
             self.pins[rollout_id] = RolloutPin(
                 rollout_id=rollout_id,
                 world_ref=str(
@@ -784,6 +820,7 @@ class CompatPlatform:
                 attempt_index=request.attempt_index if request is not None else None,
                 retry_of=request.retry_of if request is not None else None,
                 policy_version=request.policy_version if request is not None else None,
+                trace_correlation_id=prepared_trace_id,
                 seed=seed,
                 annotation_protocol_revision_id=(
                     request.annotation_protocol_revision_id if request is not None else None
@@ -875,6 +912,11 @@ class CompatPlatform:
                 rollout_id,
                 (transport, requested_retention),
             )
+            requested_trace_id = (
+                request.trace_correlation_id
+                or self._prepared_trace_ids.get(rollout_id)
+                or rollout_id
+            )
             same_identity = (
                 existing_pin.policy_ref.get("harness") == requested_harness
                 and existing_pin.policy_ref.get("config") == requested_config
@@ -884,6 +926,7 @@ class CompatPlatform:
                 and existing_pin.attempt_index == request.attempt_index
                 and existing_pin.retry_of == request.retry_of
                 and existing_pin.policy_version == request.policy_version
+                and (existing_pin.trace_correlation_id or rollout_id) == requested_trace_id
                 and existing_pin.seed == requested_seed
                 and existing_pin.task_instance_id == requested_task
                 and existing_pin.world_ref == str(request.world_ref or self.spec.world_ref)
@@ -908,6 +951,25 @@ class CompatPlatform:
             )
             replay["replayed"] = True
             return replay
+
+        prepared_trace_id = (
+            existing_pin.trace_correlation_id
+            if existing_pin is not None and existing_pin.trace_correlation_id is not None
+            else self._prepared_trace_ids.get(rollout_id)
+        )
+        if (
+            prepared_trace_id is not None
+            and request.trace_correlation_id is not None
+            and request.trace_correlation_id != prepared_trace_id
+        ):
+            return {
+                "error": "rollout_identity_conflict",
+                "status_code": 409,
+                "rollout_id": rollout_id,
+            }
+        resolved_trace_correlation_id = (
+            request.trace_correlation_id or prepared_trace_id or rollout_id
+        )
 
         busy = self.occupy_or_busy()
         if busy:
@@ -1081,6 +1143,7 @@ class CompatPlatform:
             attempt_index=request.attempt_index,
             retry_of=request.retry_of,
             policy_version=request.policy_version,
+            trace_correlation_id=resolved_trace_correlation_id,
             seed=seed_i,
             max_steps=request.max_steps,
             max_calls=request.max_calls,
@@ -1166,7 +1229,10 @@ class CompatPlatform:
             if rollout_id in self.logs:
                 return {
                     "rollout_id": rollout_id,
+                    "trace_correlation_id": self._prepared_trace_ids.get(rollout_id) or rollout_id,
                     "status": "prepared",
+                    "success_status": _success_status_for_rollout_status("prepared"),
+                    "reward_info": {"outcome_reward": None},
                     "started": False,
                     "terminated": False,
                     "stream": self.stream_descriptor_for(rollout_id),
@@ -1227,27 +1293,30 @@ class CompatPlatform:
         if failed_terminal:
             reason = reason or "producer_failure"
             detail = detail or f"producer terminated rollout with status {pin.status}"
-        return {
+        reward_value = reward.get("reward") if reward is not None else None
+        trace_ref = self._sealed_trace_reference(pin.rollout_id)
+        payload: dict[str, Any] = {
             "rollout_id": pin.rollout_id,
+            "trace_correlation_id": pin.trace_correlation_id or pin.rollout_id,
             "status": pin.status,
+            "success_status": _success_status_for_rollout_status(pin.status),
             "world_ref": pin.world_ref,
             "environment_ref": pin.environment_ref,
             "policy_ref": pin.policy_ref,
             "evaluation_plan_ref": pin.evaluation_plan_ref,
             "task_instance_id": pin.task_instance_id,
-            "seed": pin.seed,
             "replicate_index": pin.replicate_index,
             "attempt_index": pin.attempt_index,
             "retry_of": pin.retry_of,
             "policy_version": pin.policy_version,
             "stream": descriptor,
-            "usage": pin.usage,
             # A zero is a scored outcome, not an absent reward. Harbor
             # finalizes its verifier result as part of its terminal runtime,
             # so expose the materialized receipt on the authoritative rollout
             # record as well as on the dedicated reward route.
-            "reward": reward.get("reward") if reward is not None else None,
+            "reward": reward_value,
             "reward_status": reward.get("status") if reward is not None else None,
+            "reward_info": {"outcome_reward": reward_value},
             "steps": terminal.get("steps"),
             "reason": reason,
             "detail": detail,
@@ -1268,8 +1337,14 @@ class CompatPlatform:
             "resume_from_checkpoint_id": pin.resume_from_checkpoint_id,
             "scheduled_checkpoints": pin.scheduled_checkpoints,
             "annotation_protocol_revision_id": pin.annotation_protocol_revision_id,
-            "trace": self._sealed_trace_reference(pin.rollout_id),
         }
+        if pin.seed is not None:
+            payload["seed"] = pin.seed
+        if pin.usage is not None:
+            payload["usage"] = pin.usage
+        if trace_ref is not None:
+            payload["trace"] = trace_ref
+        return payload
 
     def _sealed_trace_reference(self, rollout_id: str) -> dict[str, Any] | None:
         """Announce the sealed trace on the authoritative terminal record.
