@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import tempfile
 import threading
 import time as time
@@ -90,6 +92,35 @@ _COMPAT_SUCCESS_STATUS: dict[str, str] = {
 }
 
 
+POLICY_REVISION_SCHEMA = "synth.policy-revision.v1"
+NEXT_ROLLOUT_UPDATE_PROFILE = "next_rollout_update.v1"
+MAX_POLICY_REVISIONS = 1024
+_POLICY_REVISION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_SECRET_KEY_SUFFIXES = ("apikey", "secret", "token", "password")
+
+
+def _contains_secret_key(value: Any) -> bool:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            normalized = str(key).replace("_", "").replace("-", "").lower()
+            if normalized == "credential" or normalized.endswith(_SECRET_KEY_SUFFIXES):
+                return True
+            if _contains_secret_key(child):
+                return True
+        return False
+    if isinstance(value, list):
+        return any(_contains_secret_key(child) for child in value)
+    return False
+
+
+def _policy_config_from_components(components: dict[str, Any]) -> dict[str, Any]:
+    raw_config = components.get("config")
+    config = deepcopy(raw_config) if isinstance(raw_config, dict) else {}
+    if "prompt_fields" in components and "prompt_fields" not in config:
+        config["prompt_fields"] = deepcopy(components["prompt_fields"])
+    return config
+
+
 def _success_status_for_rollout_status(status: str) -> str:
     """Map compat rollout status to rollout-v2 success_status; fail closed on unknown."""
     normalized = str(status or "").strip().lower()
@@ -97,14 +128,18 @@ def _success_status_for_rollout_status(status: str) -> str:
 
 
 class CompatPlatform:
+    MAX_POLICY_REVISIONS = MAX_POLICY_REVISIONS
+
     def __init__(
         self,
         spec: TargetSpec,
         *,
         storage_root: str | Path | None = None,
         runtime_config: dict[str, Any] | None = None,
+        enable_policy_revision: bool = False,
     ) -> None:
         self.spec = spec
+        self.enable_policy_revision = bool(enable_policy_revision)
         # Process-local runtime extensions (for example a private, pinned
         # Harbor/Dock task bundle) are deliberately not part of target
         # metadata or the trace envelope.  Runtimes may read this immutable
@@ -127,6 +162,7 @@ class CompatPlatform:
         )
         self.policy_configs: dict[str, PolicyConfig] = {}
         self.policy_revisions: dict[str, PolicyRevision] = {}
+        self._prepared_policy_revisions: dict[str, dict[str, Any]] = {}
         self.current_policy_revision_id: str | None = None
         self.reward_executions: dict[str, dict[str, Any]] = {}
         self.reward_by_execution_id: dict[str, dict[str, Any]] = {}
@@ -699,6 +735,11 @@ class CompatPlatform:
             },
             "live_annotation": self.live_annotation.advertisement(),
         }
+        if self.enable_policy_revision:
+            payload["policy_revision"] = {
+                "schema": POLICY_REVISION_SCHEMA,
+                "profiles": [NEXT_ROLLOUT_UPDATE_PROFILE],
+            }
         optimizer_contracts = None
         if contract := self._gepa_v2_contract():
             optimizer_contracts = {"gepa": contract}
@@ -896,11 +937,24 @@ class CompatPlatform:
             if bad:
                 return bad
 
+        effective_harness = (request.policy_ref.harness or "").strip()
+        effective_config = request.policy_ref.config
+        if self.enable_policy_revision and request.policy_revision_id is not None:
+            revision_error = self._check_prepared_policy_revision_locked(
+                request.policy_revision_id
+            )
+            if revision_error is not None:
+                return revision_error
+            bound_revision = self.policy_revisions[request.policy_revision_id]
+            if not effective_harness and not (effective_config or "").strip():
+                effective_harness = bound_revision.harness
+                effective_config = bound_revision.config_id
+
         rollout_id = str(request.rollout_id or f"roll_{uuid.uuid4().hex[:12]}")
         existing_pin = self.pins.get(rollout_id)
         if existing_pin is not None and existing_pin.started:
-            requested_harness = (request.policy_ref.harness or "").strip()
-            requested_config = request.policy_ref.config
+            requested_harness = effective_harness
+            requested_config = effective_config
             requested_seed = request.resolved_seed()
             requested_task = request.task_instance_id or f"seed:{requested_seed}"
             requested_retention = (
@@ -998,8 +1052,8 @@ class CompatPlatform:
             descriptor = self.stream_descriptor_for(rollout_id)
 
         policy_ref = request.policy_ref
-        harness = (policy_ref.harness or "").strip()
-        config_id = policy_ref.config
+        harness = effective_harness
+        config_id = effective_config
         if not harness:
             return {
                 "error": "policy_ref_required",
@@ -1386,6 +1440,60 @@ class CompatPlatform:
             reference["bundle_error"] = self.trace_bundle_errors[rollout_id]
         return reference
 
+    @staticmethod
+    def _mirror_trace_event_type(event: Any) -> Any:
+        if isinstance(event, dict) and event.get("event_type") is None and "kind" in event:
+            return {**event, "event_type": event["kind"]}
+        return event
+
+    def trace_payload(self, rollout_id: str) -> dict[str, Any] | None:
+        """Return the rollout trace seal, or an unsealed live trace while running when opt-in compat is active."""
+        with self._state_lock:
+            seal = self.seals.get(rollout_id)
+            pin = self.pins.get(rollout_id)
+            if seal is None:
+                if (
+                    not self.enable_policy_revision
+                    or pin is None
+                    or not pin.started
+                    or pin.terminal
+                ):
+                    return None
+                log = self.logs.get(rollout_id)
+                if log is None:
+                    return None
+                return {
+                    "schema_version": "synth.trace.v5",
+                    "trace_id": rollout_id,
+                    "rollout_id": rollout_id,
+                    "stream.id": log.stream_id,
+                    "high_water": log.high_water,
+                    "closed": False,
+                    "events": [
+                        self._mirror_trace_event_type(item.to_dict())
+                        for item in log.after(0)
+                        if not item.control
+                    ],
+                }
+            raw_events = seal.get("events")
+            normalized_events: list[Any] | None = None
+            events_changed = False
+            if isinstance(raw_events, list):
+                normalized_events = [self._mirror_trace_event_type(row) for row in raw_events]
+                events_changed = any(
+                    new is not old for new, old in zip(normalized_events, raw_events)
+                )
+            expected_closed = bool(pin.terminal) if pin is not None else seal.get("closed")
+            closed_changed = pin is not None and seal.get("closed") is not expected_closed
+            if not events_changed and not closed_changed:
+                return seal
+            payload = dict(seal)
+            if closed_changed:
+                payload["closed"] = expected_closed
+            if events_changed and normalized_events is not None:
+                payload["events"] = normalized_events
+            return payload
+
     def trace_bundle_archive(self, rollout_id: str) -> Path | None:
         """Return only a verified self-contained Harbor archive for HTTP serving."""
         bundle = self.trace_bundles.get(rollout_id)
@@ -1552,6 +1660,282 @@ class CompatPlatform:
         if process is not None:
             process.close()
 
+    def check_prepared_policy_revision(self, revision_id: Any) -> dict[str, Any] | None:
+        with self._state_lock:
+            return self._check_prepared_policy_revision_locked(revision_id)
+
+    def _check_prepared_policy_revision_locked(
+        self, revision_id: Any
+    ) -> dict[str, Any] | None:
+        if not isinstance(revision_id, str) or _POLICY_REVISION_ID.fullmatch(revision_id) is None:
+            return {
+                "error": "policy_revision_id_invalid",
+                "status_code": 422,
+                "detail": "policy_revision_id must be 1-128 ASCII alphanumeric, '-' or '_' characters",
+            }
+        if revision_id not in self.policy_revisions:
+            return {
+                "error": "policy_revision_unknown",
+                "status_code": 404,
+                "policy_revision_id": revision_id,
+                "detail": "the requested immutable policy revision is not installed",
+            }
+        if revision_id not in self._prepared_policy_revisions:
+            return {
+                "error": "policy_revision_not_prepared",
+                "status_code": 409,
+                "policy_revision_id": revision_id,
+                "detail": "policy revision must be prepared before rollout admission",
+            }
+        return None
+
+    def _published_policy_revision_payload_locked(
+        self, revision: PolicyRevision, *, idempotent: bool
+    ) -> dict[str, Any]:
+        state = (
+            "ready" if revision.revision_id in self._prepared_policy_revisions else "published"
+        )
+        return {
+            "schema_version": POLICY_REVISION_SCHEMA,
+            "policy_revision_id": revision.revision_id,
+            "digest": f"sha256:{revision.digest}",
+            "namespace": revision.namespace,
+            "name": revision.name,
+            "harness": revision.harness,
+            "config_id": revision.config_id,
+            "configuration_digest": revision.configuration_digest,
+            "model_digest": revision.model_digest,
+            "source_revision": revision.source_revision,
+            "installed_at": revision.installed_at,
+            "state": state,
+            "idempotent": idempotent,
+        }
+
+    def publish_policy_revision(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Validate and store an immutable ``synth.policy-revision.v1`` manifest."""
+        if not self.enable_policy_revision:
+            return {"error": "policy_revision_unsupported", "status_code": 404}
+        if body.get("schema_version") != POLICY_REVISION_SCHEMA:
+            return {
+                "error": "policy_revision_schema_unsupported",
+                "status_code": 422,
+                "detail": f"schema_version must equal {POLICY_REVISION_SCHEMA!r}",
+            }
+        required_fields: dict[str, str] = {}
+        for field_name in ("namespace", "name", "harness"):
+            raw_value = body.get(field_name)
+            if not isinstance(raw_value, str) or not raw_value.strip():
+                return {
+                    "error": "policy_revision_field_invalid",
+                    "status_code": 422,
+                    "detail": f"{field_name} must be a non-empty string",
+                }
+            required_fields[field_name] = raw_value.strip()
+        components = body.get("components")
+        if not isinstance(components, dict):
+            return {
+                "error": "policy_revision_components_required",
+                "status_code": 422,
+                "detail": "components must be a JSON object",
+            }
+        harness_files = components.get("harness_files")
+        if harness_files is not None and (not isinstance(harness_files, dict) or bool(harness_files)):
+            return {
+                "error": "harness_files_unsupported",
+                "status_code": 422,
+                "detail": "harness_files overlays are not advertised by this compat target",
+            }
+        raw_config = components.get("config")
+        if raw_config is not None and not isinstance(raw_config, dict):
+            return {
+                "error": "policy_revision_field_invalid",
+                "status_code": 422,
+                "detail": "components.config must be a JSON object",
+            }
+        raw_model = components.get("model")
+        if raw_model is not None and not isinstance(raw_model, dict):
+            return {
+                "error": "policy_revision_field_invalid",
+                "status_code": 422,
+                "detail": "components.model must be a JSON object",
+            }
+        configuration = raw_config or {}
+        model = raw_model if raw_model is not None else (
+            configuration["policy"] if isinstance(configuration.get("policy"), dict) else {}
+        )
+        if _contains_secret_key(configuration) or _contains_secret_key(model):
+            return {
+                "error": "policy_credential_forbidden",
+                "status_code": 422,
+                "detail": "POST /policy-revisions accepts identity and configuration, never credentials",
+            }
+        source_revision = body.get("source_revision")
+        if source_revision is not None and not isinstance(source_revision, str):
+            return {
+                "error": "policy_revision_field_invalid",
+                "status_code": 422,
+                "detail": "source_revision must be a string",
+            }
+        supplied_id = body.get("policy_revision_id")
+        if supplied_id is not None and (
+            not isinstance(supplied_id, str) or _POLICY_REVISION_ID.fullmatch(supplied_id) is None
+        ):
+            return {
+                "error": "policy_revision_id_invalid",
+                "status_code": 422,
+                "detail": "policy_revision_id must be 1-128 ASCII alphanumeric, '-' or '_' characters",
+            }
+        manifest_body = {key: value for key, value in body.items() if key != "policy_revision_id"}
+        try:
+            canonical = json.dumps(
+                manifest_body, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode("utf-8")
+            configuration_digest = "sha256:" + hashlib.sha256(
+                json.dumps(configuration, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            ).hexdigest()
+            model_digest = "sha256:" + hashlib.sha256(
+                json.dumps(model, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            ).hexdigest()
+        except (TypeError, ValueError, RecursionError):
+            return {
+                "error": "policy_revision_payload_invalid_json",
+                "status_code": 422,
+                "detail": "policy revision manifest must contain finite JSON values",
+            }
+        digest = hashlib.sha256(canonical).hexdigest()
+        revision_id = supplied_id if supplied_id is not None else f"polrev_{digest[:16]}"
+        harness = required_fields["harness"]
+        config_id = None if harness == ISOLATED_POLICY_HARNESS else f"polrev_cfg_{digest[:16]}"
+        with self._policy_mutation_lock, self._state_lock:
+            existing = self.policy_revisions.get(revision_id)
+            if existing is not None:
+                if existing.digest != digest or existing.schema_version != POLICY_REVISION_SCHEMA:
+                    return {
+                        "error": "policy_revision_conflict",
+                        "status_code": 409,
+                        "policy_revision_id": revision_id,
+                    }
+                return self._published_policy_revision_payload_locked(existing, idempotent=True)
+            if len(self.policy_revisions) >= self.MAX_POLICY_REVISIONS:
+                return {
+                    "error": "policy_revision_limit_exceeded",
+                    "status_code": 429,
+                    "limit": self.MAX_POLICY_REVISIONS,
+                }
+            revision = PolicyRevision(
+                revision_id=revision_id,
+                digest=digest,
+                harness=harness,
+                config_id=config_id,
+                code=None,
+                isolation_receipt={"sandbox": harness, "digest": digest},
+                namespace=required_fields["namespace"],
+                name=required_fields["name"],
+                configuration_digest=configuration_digest,
+                model_digest=model_digest,
+                source_revision=source_revision,
+                installed_at=datetime.now(timezone.utc).isoformat(),
+                schema_version=POLICY_REVISION_SCHEMA,
+                components=deepcopy(components),
+            )
+            self.policy_revisions[revision_id] = revision
+            return self._published_policy_revision_payload_locked(revision, idempotent=False)
+
+    def prepare_policy_revision(
+        self, policy_revision_id: str, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Prepare a registered revision for the ``next_rollout_update.v1`` profile."""
+        if not self.enable_policy_revision:
+            return {"error": "policy_revision_unsupported", "status_code": 404}
+        operation_id = body.get("operation_id")
+        if operation_id is not None and (
+            not isinstance(operation_id, str) or not operation_id.strip()
+        ):
+            return {
+                "error": "policy_revision_field_invalid",
+                "status_code": 422,
+                "detail": "operation_id must be a non-empty string",
+            }
+        timeout_s = body.get("timeout_s")
+        if timeout_s is not None and (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            return {
+                "error": "policy_revision_field_invalid",
+                "status_code": 422,
+                "detail": "timeout_s must be a positive finite number",
+            }
+        profile = body.get("profile")
+        with self._policy_mutation_lock, self._state_lock:
+            revision = self.policy_revisions.get(policy_revision_id)
+            if revision is None:
+                return {
+                    "error": "policy_revision_unknown",
+                    "status_code": 404,
+                    "policy_revision_id": policy_revision_id,
+                }
+            if profile is not None and (
+                not isinstance(profile, str) or profile != NEXT_ROLLOUT_UPDATE_PROFILE
+            ):
+                return {
+                    "error": "policy_revision_profile_unsupported",
+                    "status_code": 422,
+                    "policy_revision_id": policy_revision_id,
+                    "profile": profile,
+                    "supported_profiles": [NEXT_ROLLOUT_UPDATE_PROFILE],
+                }
+            if revision.harness == NANOHORIZON_HARNESS and not revision.code:
+                return {
+                    "error": "policy_source_required",
+                    "status_code": 422,
+                    "detail": "harness nanohorizon requires non-empty source via PUT /policy",
+                }
+            if (
+                revision.schema_version == POLICY_REVISION_SCHEMA
+                and revision.config_id is not None
+            ):
+                bound_config = _policy_config_from_components(revision.components or {})
+                existing_cfg = self.policy_configs.get(revision.config_id)
+                if existing_cfg is not None and (
+                    existing_cfg.harness != revision.harness or existing_cfg.config != bound_config
+                ):
+                    return {
+                        "error": "policy_config_conflict",
+                        "status_code": 409,
+                        "config_id": revision.config_id,
+                    }
+                if existing_cfg is None:
+                    self.policy_configs[revision.config_id] = PolicyConfig(
+                        config_id=revision.config_id,
+                        harness=revision.harness,
+                        config=bound_config,
+                    )
+            entry = self._prepared_policy_revisions.setdefault(
+                policy_revision_id,
+                {
+                    "profile": NEXT_ROLLOUT_UPDATE_PROFILE,
+                    "prepared_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+            return {
+                "schema_version": POLICY_REVISION_SCHEMA,
+                "operation_id": operation_id,
+                "policy_revision_id": revision.revision_id,
+                "profile": entry["profile"],
+                "state": "ready",
+                "reason": None,
+                "prepared_at": entry["prepared_at"],
+                "actual_binding": {
+                    "policy_revision_id": revision.revision_id,
+                    "harness": revision.harness,
+                    "config_id": revision.config_id,
+                    "resume_from_checkpoint_id": None,
+                },
+            }
+
     def put_policy(self, body: dict[str, Any]) -> dict[str, Any]:
         with self._policy_mutation_lock:
             return self._put_policy(body)
@@ -1572,23 +1956,7 @@ class CompatPlatform:
                 "status_code": 422,
                 "detail": "PUT /policy requires namespace and name",
             }
-        secret_suffixes = ("apikey", "secret", "token", "password")
-
-        def secret_key(key: Any) -> bool:
-            normalized = str(key).replace("_", "").replace("-", "").lower()
-            return normalized == "credential" or normalized.endswith(secret_suffixes)
-
-        def contains_secret(value: Any) -> bool:
-            if isinstance(value, dict):
-                return any(
-                    secret_key(key) or contains_secret(child)
-                    for key, child in value.items()
-                )
-            if isinstance(value, list):
-                return any(contains_secret(child) for child in value)
-            return False
-
-        if contains_secret(configuration) or contains_secret(model):
+        if _contains_secret_key(configuration) or _contains_secret_key(model):
             return {
                 "error": "policy_credential_forbidden",
                 "status_code": 422,

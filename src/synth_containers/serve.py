@@ -26,6 +26,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         default=os.environ.get("SYNTH_CONTAINER_BIND_ANY") == "1",
     )
+    parser.add_argument(
+        "--enable-policy-revision",
+        action="store_true",
+        default=os.environ.get("SYNTH_CONTAINER_ENABLE_POLICY_REVISION") == "1",
+        help="Opt in to the synth.policy-revision.v1 (next_rollout_update.v1) compat shim; enable only for targets that honor bound policy config.",
+    )
     args = parser.parse_args(argv)
     if args.target not in TARGETS:
         raise SystemExit(f"unknown_target:{args.target}")
@@ -34,7 +40,11 @@ def main(argv: list[str] | None = None) -> int:
     storage = Path(args.storage_root) if args.storage_root else None
     if storage is not None:
         storage.mkdir(parents=True, exist_ok=True)
-    app = create_compat_app(args.target, storage_root=storage)
+    app = create_compat_app(
+        args.target,
+        storage_root=storage,
+        enable_policy_revision=args.enable_policy_revision,
+    )
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning", access_log=False)
     return 0
 

@@ -90,6 +90,8 @@ class PolicyRevision:
     model_digest: str
     source_revision: str | None
     installed_at: str
+    schema_version: str | None = None
+    components: dict[str, Any] | None = None
 
 
 @dataclass
