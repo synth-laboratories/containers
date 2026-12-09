@@ -444,3 +444,25 @@ def test_hillclimb_cross_contract_admission_and_identity(
     assert resolved.image_digest == _LOWER_DIGEST
     assert resolved.evaluator_digest is not None
     assert resolved.evaluator_digest.startswith("sha256:")
+
+
+def test_publish_policy_revision_rejects_unadvertised_harness(tmp_path: Path) -> None:
+    app = create_compat_app(
+        "openenv_echo", storage_root=tmp_path / "compat", enable_policy_revision=True
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/policy-revisions",
+            json={
+                "schema_version": "synth.policy-revision.v1",
+                "namespace": "eval",
+                "name": "bad-harness",
+                "harness": "unadvertised_harness",
+                "components": {"config": {}},
+            },
+        )
+        assert resp.status_code == 422
+        payload = resp.json()
+        assert payload["error"] == "policy_harness_unsupported"
+        assert payload["harness"] == "unadvertised_harness"
+        assert "gym_loop" in payload["allowed_harnesses"]

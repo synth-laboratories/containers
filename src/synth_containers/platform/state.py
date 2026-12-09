@@ -1731,6 +1731,22 @@ class CompatPlatform:
                     "detail": f"{field_name} must be a non-empty string",
                 }
             required_fields[field_name] = raw_value.strip()
+        allowed_harnesses = {
+            ref["harness"].strip()
+            for ref in self._advertised_policy_refs()
+            if isinstance(ref.get("harness"), str) and ref["harness"].strip()
+        }
+        if allowed_harnesses and required_fields["harness"] not in allowed_harnesses:
+            return {
+                "error": "policy_harness_unsupported",
+                "status_code": 422,
+                "harness": required_fields["harness"],
+                "allowed_harnesses": sorted(allowed_harnesses),
+                "detail": (
+                    f"harness {required_fields['harness']!r} is not advertised by this target "
+                    f"(expected one of {sorted(allowed_harnesses)!r})"
+                ),
+            }
         components = body.get("components")
         if not isinstance(components, dict):
             return {
