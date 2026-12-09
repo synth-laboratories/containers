@@ -27,7 +27,6 @@ from ..metadata import (
     runtime_provenance_from_environment,
 )
 from ..live_annotation.service import LiveAnnotationService, annotation_channel
-from ..wire import RolloutState, lifecycle_projection
 from .affordances import bind_recipe
 from .journal_retention import journal_retention, retention_ttl_seconds
 from .journal_pages import journal_events_payload
@@ -37,7 +36,10 @@ from .reward_nodes import reward_nodes
 from .reward_plan import PlanOutcome, classify_plan_outcome
 from .runtime import runtime_for
 from .seal import seal_rollout_log, validate_rollout_seal
-from .terminal_projection import terminal_journal_facts
+from .terminal_projection import (
+    build_rollout_response,
+    success_status_for_rollout_status as _success_status_for_rollout_status,
+)
 from .targets import (
     PolicyInstallStatus,
     RewardKind,
@@ -67,33 +69,6 @@ from .state_records import (
     _seed_from_task_instance_id as _seed_from_task_instance_id,
     _atomic_json as _atomic_json,
 )
-
-
-_COMPAT_SUCCESS_STATUS: dict[str, str] = {
-    "prepared": lifecycle_projection(RolloutState.QUEUED)["success_status"],
-    "queued": lifecycle_projection(RolloutState.QUEUED)["success_status"],
-    "pending": lifecycle_projection(RolloutState.QUEUED)["success_status"],
-    "running": lifecycle_projection(RolloutState.RUNNING)["success_status"],
-    "in_progress": lifecycle_projection(RolloutState.RUNNING)["success_status"],
-    "cancelling": lifecycle_projection(RolloutState.RUNNING)["success_status"],
-    "paused": lifecycle_projection(RolloutState.PAUSED)["success_status"],
-    "completed": lifecycle_projection(RolloutState.COMPLETED)["success_status"],
-    "failed": lifecycle_projection(RolloutState.FAILED)["success_status"],
-    "error": lifecycle_projection(RolloutState.FAILED)["success_status"],
-    "truncated": lifecycle_projection(RolloutState.FAILED)["success_status"],
-    "game_over": lifecycle_projection(RolloutState.FAILED)["success_status"],
-    "cancelled": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
-    "canceled": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
-    "terminated": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
-    "stopped": lifecycle_projection(RolloutState.CANCELLED)["success_status"],
-    "in_doubt": "unknown",
-}
-
-
-def _success_status_for_rollout_status(status: str) -> str:
-    """Map compat rollout status to rollout-v2 success_status; fail closed on unknown."""
-    normalized = str(status or "").strip().lower()
-    return _COMPAT_SUCCESS_STATUS.get(normalized, "unknown")
 
 
 class CompatPlatform:
@@ -1279,72 +1254,13 @@ class CompatPlatform:
         return False
 
     def _rollout_response(self, pin: RolloutPin, descriptor: dict[str, Any]) -> dict[str, Any]:
-        reward = self.reward_executions.get(pin.rollout_id)
-        terminal = terminal_journal_facts(self.logs.get(pin.rollout_id))
-        failed_terminal = pin.terminal and pin.status in {
-            "failed",
-            "truncated",
-            "cancelled",
-            "terminated",
-            "stopped",
-        }
-        reason = terminal.get("reason") or pin.terminal_reason
-        detail = terminal.get("detail") or terminal.get("error")
-        if failed_terminal:
-            reason = reason or "producer_failure"
-            detail = detail or f"producer terminated rollout with status {pin.status}"
-        reward_value = reward.get("reward") if reward is not None else None
-        trace_ref = self._sealed_trace_reference(pin.rollout_id)
-        payload: dict[str, Any] = {
-            "rollout_id": pin.rollout_id,
-            "trace_correlation_id": pin.trace_correlation_id or pin.rollout_id,
-            "status": pin.status,
-            "success_status": _success_status_for_rollout_status(pin.status),
-            "world_ref": pin.world_ref,
-            "environment_ref": pin.environment_ref,
-            "policy_ref": pin.policy_ref,
-            "evaluation_plan_ref": pin.evaluation_plan_ref,
-            "task_instance_id": pin.task_instance_id,
-            "replicate_index": pin.replicate_index,
-            "attempt_index": pin.attempt_index,
-            "retry_of": pin.retry_of,
-            "policy_version": pin.policy_version,
-            "stream": descriptor,
-            # A zero is a scored outcome, not an absent reward. Harbor
-            # finalizes its verifier result as part of its terminal runtime,
-            # so expose the materialized receipt on the authoritative rollout
-            # record as well as on the dedicated reward route.
-            "reward": reward_value,
-            "reward_status": reward.get("status") if reward is not None else None,
-            "reward_info": {"outcome_reward": reward_value},
-            "steps": terminal.get("steps"),
-            "reason": reason,
-            "detail": detail,
-            "research_context": {"schemaVersion": "synth.eval-research-context.v1",
-                                 "environmentVersion": pin.environment_version},
-            # Same pin fields the completed-rollout.v1 manifest already
-            # persists. Omitting them here made annotation receipts look
-            # unscored: they copied `reward_signals` from GET /rollouts, which
-            # never carried the field.
-            "reward_signals": list(pin.reward_signals),
-            "native_script_reward": pin.native_script_reward,
-            "child_rollout_id": pin.child_rollout_id,
-            "child_resource_ref": pin.child_resource_ref,
-            "engine_generation": pin.engine_generation,
-            "policy_revision_id": pin.policy_revision_id,
-            "terminated": pin.terminal,
-            "truncated": pin.status == "truncated",
-            "resume_from_checkpoint_id": pin.resume_from_checkpoint_id,
-            "scheduled_checkpoints": pin.scheduled_checkpoints,
-            "annotation_protocol_revision_id": pin.annotation_protocol_revision_id,
-        }
-        if pin.seed is not None:
-            payload["seed"] = pin.seed
-        if pin.usage is not None:
-            payload["usage"] = pin.usage
-        if trace_ref is not None:
-            payload["trace"] = trace_ref
-        return payload
+        return build_rollout_response(
+            pin,
+            descriptor,
+            reward=self.reward_executions.get(pin.rollout_id),
+            log=self.logs.get(pin.rollout_id),
+            trace_ref=self._sealed_trace_reference(pin.rollout_id),
+        )
 
     def _sealed_trace_reference(self, rollout_id: str) -> dict[str, Any] | None:
         """Announce the sealed trace on the authoritative terminal record.
