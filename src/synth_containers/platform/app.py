@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from ..event_log import SSE_HEADERS, RolloutEventLog, iter_sse
+from ..metadata import runtime_provenance_from_environment
 from ..stream_cursor import StreamCursorError
 from .journal_pages import sse_resume_position
 from ..live_annotation.api import mount_live_annotation
@@ -28,6 +29,7 @@ from .http_requests import (
     parse_prepare_rollout,
     parse_put_policy,
     parse_reward_post,
+    require_json_object,
     to_policy_config_dict,
     to_put_policy_dict,
 )
@@ -61,12 +63,23 @@ def create_compat_app(
     *,
     storage_root: str | Path | None = None,
     runtime_config: dict[str, Any] | None = None,
+    enable_policy_revision: bool = False,
 ) -> FastAPI:
+    """Build the FastAPI compat facade for ``target``.
+
+    ``enable_policy_revision`` defaults to ``False`` (fail-closed) so targets are
+    not falsely advertised as honoring ``synth.policy-revision.v1``
+    (``next_rollout_update.v1``). Enable it only when the backing runtime reads
+    the immutable ``PolicyConfig`` / ``PolicyRevision`` bound for each rollout
+    (built-in runtimes do not uniformly consume ``components.prompt_fields`` or
+    arbitrary ``components.config`` keys).
+    """
     spec = TARGETS[target] if isinstance(target, str) else target
     platform = CompatPlatform(
         spec,
         storage_root=storage_root,
         runtime_config=runtime_config,
+        enable_policy_revision=enable_policy_revision,
     )
     app = FastAPI(title=f"synth-containers-compat:{spec.target_id}")
     app.add_middleware(
@@ -79,13 +92,12 @@ def create_compat_app(
     def _runtime_identity() -> dict[str, Any]:
         """Safe, non-secret identity used by orchestrators for adoption receipts."""
         instance_id = (os.environ.get("SYNTH_CONTAINER_INSTANCE_ID") or os.environ.get("HOSTNAME") or "").strip()
-        image_digest = (os.environ.get("SYNTH_CONTAINER_IMAGE_DIGEST") or "").strip()
-        producer_revision = (os.environ.get("SYNTH_CONTAINER_PRODUCER_SOURCE_REVISION") or "").strip()
+        provenance = runtime_provenance_from_environment()
         return {
             "schema_version": "synth.container-runtime-identity.v1",
             "instance_id": instance_id or None,
-            "image_digest": image_digest or None,
-            "producer_source_revision": producer_revision or None,
+            "image_digest": provenance.image_digest,
+            "producer_source_revision": provenance.producer_source_revision,
             "environment_version": spec.environment_version,
         }
 
@@ -182,13 +194,17 @@ def create_compat_app(
         return platform.policy_state_payload()
 
     @app.post("/rollouts/prepare")
-    async def prepare(request: Request) -> dict[str, Any]:
+    async def prepare(request: Request) -> Any:
         try:
             body = await request.json()
             req = parse_prepare_rollout(body)
         except (RequestParseError, ValueError) as exc:
             # Translate once at the HTTP edge: parse failures are 422, not 500.
             raise _http_from_parse(exc) from exc
+        if platform.enable_policy_revision and req.policy_revision_id is not None:
+            revision_error = platform.check_prepared_policy_revision(req.policy_revision_id)
+            if revision_error is not None:
+                return _platform_response(revision_error)
         if not req.telemetry.enabled:
             raise HTTPException(status_code=400, detail="prepare_requires_telemetry")
         if req.telemetry.enabled:
@@ -297,7 +313,15 @@ def create_compat_app(
     async def start(request: Request) -> Any:
         try:
             body = await request.json()
-            req = parse_create_rollout(body)
+            has_revision_id = (
+                isinstance(body, dict)
+                and isinstance(body.get("policy_revision_id"), str)
+                and bool(body["policy_revision_id"].strip())
+            )
+            req = parse_create_rollout(
+                body,
+                require_policy_pin=not (platform.enable_policy_revision and has_revision_id),
+            )
         except (RequestParseError, ValueError) as exc:
             # Translate once at the HTTP edge: parse failures are 422, not 500.
             raise _http_from_parse(exc) from exc
@@ -313,6 +337,17 @@ def create_compat_app(
     @app.post("/rollout", include_in_schema=False)
     async def optimizer_rollout(request: Request) -> Any:
         if spec.compat_rollout is not None:
+            if platform.enable_policy_revision:
+                try:
+                    body = await request.json()
+                except ValueError as exc:
+                    raise _http_from_parse(exc) from exc
+                if isinstance(body, dict) and body.get("policy_revision_id") is not None:
+                    revision_error = platform.check_prepared_policy_revision(
+                        body["policy_revision_id"]
+                    )
+                    if revision_error is not None:
+                        return _platform_response(revision_error)
             return await spec.compat_rollout(request, platform, spec)
         return await start(request)
 
@@ -536,6 +571,33 @@ def create_compat_app(
             "events": events or [],
         }
 
+    if platform.enable_policy_revision:
+        @app.post("/policy-revisions")
+        async def publish_policy_revision(request: Request) -> Any:
+            try:
+                body = require_json_object(
+                    await request.json(), operation="POST /policy-revisions"
+                )
+            except (RequestParseError, ValueError) as exc:
+                raise _http_from_parse(exc) from exc
+            result = await run_in_threadpool(platform.publish_policy_revision, body)
+            return _platform_response(result)
+
+        @app.post("/policy-revisions/{policy_revision_id}/prepare")
+        async def prepare_policy_revision(policy_revision_id: str, request: Request) -> Any:
+            try:
+                raw_bytes = await request.body()
+                raw_body: object = {} if not raw_bytes.strip() else await request.json()
+                body = require_json_object(
+                    raw_body, operation="POST /policy-revisions/{policy_revision_id}/prepare"
+                )
+            except (RequestParseError, ValueError) as exc:
+                raise _http_from_parse(exc) from exc
+            result = await run_in_threadpool(
+                platform.prepare_policy_revision, policy_revision_id, body
+            )
+            return _platform_response(result)
+
     @app.post("/policy-configs")
     @app.post("/policy-configs/{config_id}")
     async def policy_configs(request: Request, config_id: str | None = None) -> Any:
@@ -585,10 +647,10 @@ def create_compat_app(
 
     @app.get("/rollouts/{rollout_id}/trace")
     async def get_trace(rollout_id: str) -> dict[str, Any]:
-        seal = platform.seals.get(rollout_id)
-        if seal is None:
+        trace = platform.trace_payload(rollout_id)
+        if trace is None:
             raise HTTPException(status_code=404, detail=f"trace_not_sealed:{rollout_id}")
-        return seal
+        return trace
 
     @app.get("/rollouts/{rollout_id}/trace/bundle")
     async def get_trace_bundle(rollout_id: str) -> FileResponse:
