@@ -1,8 +1,8 @@
 [project]
 name = "synth-containers"
-version = "0.5.0"
+version = "0.5.1"
 description = "Shared Synth container and environment runtime substrate"
-authors = [{name = "Synth Laboratories", email = "josh@usesynth.ai"}]
+authors = [{name = "Synth Laboratories"}]
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT AND Apache-2.0"
@@ -112,6 +112,11 @@ conflicts = [
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["synth_containers", "synth_containers.*"]
+
+[tool.distutils.sdist]
+# The archive must not record the account that built it. Both names exist on macOS and Linux.
+owner = "root"
+group = "daemon"
 
 [tool.setuptools.data-files]
 "share/synth-containers/openapi" = ["openapi/container-contract-v1.yaml", "openapi/container-contract-v2.yaml"]

@@ -1,0 +1,2 @@
+# Its recorded Harbor evidence is not part of the source package, so it cannot run there.
+exclude tests/test_harbor_current_evidence.py
