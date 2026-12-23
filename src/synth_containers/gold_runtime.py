@@ -276,6 +276,10 @@ class GoldRuntime:
                 pin.status = "failed"
                 pin.terminal_reason = "policy_error"
                 pin.terminal = True
+                # The episode did not finish, so there is no total to report. An
+                # empty list would be summed to 0.0 and scored, so mark the reward
+                # missing, as ClassifyRuntime._fail does.
+                pin.reward_signals = [None]
                 pin.usage = dict(planner.usage())
                 return
         finally:
