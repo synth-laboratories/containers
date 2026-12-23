@@ -1,7 +1,4 @@
-"""Own and recover SynthTunnel leases around restartable container operations.
-
-# See: Jstack/.jstack/records/decisions/containers/2026-07-25-synthtunnel-runtime-ownership.md
-"""
+"""Own and recover SynthTunnel leases around restartable container operations."""
 
 from __future__ import annotations
 

@@ -417,7 +417,7 @@ def test_review_appends_revision_and_refuses_forks(tmp_path: Path) -> None:
     service, trace = _service(tmp_path)
     job = service.submit_and_run(service.request_for(trace, ENVIRONMENT_STEP_STATUS_ID))
     original_id = job.annotation_ids[0]
-    revised = service.review(original_id, decision="accepted", reviewer="josh", rationale="looks right")
+    revised = service.review(original_id, decision="accepted", reviewer="reviewer", rationale="looks right")
     assert revised.supersedes_id == original_id and revised.revision == 2 and str(revised.review_state) == "accepted"
     head = service.evidence_head(trace.trace_id)
     assert not _errors(validate_evidence(trace, head)[0])
@@ -845,7 +845,7 @@ def test_http_router_serves_definitions_jobs_and_evidence(tmp_path: Path) -> Non
     bundles = client.get(f"/traces/{trace.trace_id}/evidence-bundles").json()["bundles"]
     assert len(bundles) == 1 and bundles[0]["is_head"] is True
     assert bundles[0]["verifier_result_count"] == 0 and bundles[0]["verifier_results"] == []
-    reviewed = client.post(f"/annotations/{annotation_id}/reviews", json={"decision": "accepted", "reviewer": "josh"}).json()
+    reviewed = client.post(f"/annotations/{annotation_id}/reviews", json={"decision": "accepted", "reviewer": "reviewer"}).json()
     assert reviewed["supersedes_id"] == annotation_id
     assert client.get("/annotation/operations").json()["operations"][0]["name"] == "annotation_list_definitions"
     cached = client.post(f"/traces/{trace.trace_id}/annotation-jobs", json={"request": request})
@@ -1048,7 +1048,7 @@ def test_signed_reservations_verify_bind_and_are_single_use(tmp_path: Path) -> N
     secret = b"launch-time-secret"
     broker = SignedReservationBroker(tmp_path / "rsv", secret=secret)
     binding = ReservationBindingV1(trace_digest="sha256:" + "a" * 64, annotator_id="x", model="m", session_id="s")
-    token = issue_signed_reservation(secret=secret, cap_usd_micros=250_000, binding=binding, approver="josh")
+    token = issue_signed_reservation(secret=secret, cap_usd_micros=250_000, binding=binding, approver="approver")
     payload = decode_signed_reservation(token)
     with pytest.raises(ReservationError) as error:
         broker.claim(token[:-4] + "AAAA", binding=binding, job_id="j1")  # tampered signature/body
