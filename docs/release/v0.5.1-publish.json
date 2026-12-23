@@ -1,0 +1,11 @@
+{
+  "project": "synth-containers",
+  "version": "0.5.1",
+  "source_commit": "5e907cb00670c8481c1f8fe74b97ec278851b0b0",
+  "source_tree": "ceb08b8e182141333f896f5ccc778ae6c7005961",
+  "files": {
+    "synth_containers-0.5.1-py3-none-any.whl": "6649e15522015599a5e4667b89724efcd7fabdde82e0466a2bbae3e457e47c09",
+    "synth_containers-0.5.1.tar.gz": "b315bb0abccdae4200087e1df70730a01de75c11a1e96548be84365097ee99f4"
+  },
+  "prerequisites": []
+}
